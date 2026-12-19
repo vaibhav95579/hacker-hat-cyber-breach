@@ -61,6 +61,14 @@ export function formatPartyPeerError(error) {
   return `PeerJS error (${type}): ${message}`;
 }
 
+export function formatPartyConnectionDiagnostics(error, states = {}) {
+  const peer = error
+    ? `PeerJS ${error.type ?? 'unknown'}: ${String(error.message ?? 'No message').replace(/\s+/g, ' ').slice(0, 120)}`
+    : 'PeerJS no error';
+  const state = value => String(value || 'n/a');
+  return `${peer} · ICE ${state(states.ice)} · PC ${state(states.connection)} · DC ${state(states.data)}`;
+}
+
 export function mirrorPartyY(y, height, side) {
   return side === 'red' ? height - y : y;
 }

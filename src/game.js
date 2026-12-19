@@ -18,7 +18,7 @@ import {
   resolveDuelClock
 } from './game-rules.js';
 import {
-  formatPartyPeerError,
+  formatPartyConnectionDiagnostics,
   mirrorPartyY,
   normalizePartyCode,
   PARTY_CONNECT_TIMEOUT_MS,
@@ -118,7 +118,8 @@ let canvasHeight = 0;
 let room = {
   code: '', channel: null, role: 'attacker', matchMode: 'duel', duelDuration: 60,
   connected: false, isHost: false, id: '', peer: '', peerReady: false, rttMs: 100, helloTimer: null,
-  peerClient: null, connection: null, transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null
+  peerClient: null, connection: null, transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null,
+  peerStates: { ice: 'n/a', connection: 'n/a', data: 'n/a' }
 };
 let aiLane = 0;
 let aiBurstSide = 0;
@@ -1834,8 +1835,19 @@ function attachPartyConnection(connection) {
     return;
   }
   room.connection = connection;
+  room.peerStates = {
+    ice: connection.peerConnection?.iceConnectionState || 'new',
+    connection: connection.peerConnection?.connectionState || 'new',
+    data: connection.dataChannel?.readyState || 'connecting'
+  };
+  connection.on('iceStateChanged', iceState => {
+    if (room.connection !== connection) return;
+    room.peerStates.ice = iceState || room.peerStates.ice;
+    partyConnectionStates(connection);
+  });
   connection.on('open', () => {
     if (room.connection !== connection) return;
+    partyConnectionStates(connection);
     room.transport = 'peer';
     if (room.isHost) {
       sendParty({ type: 'host-ack', timerDuration: room.duelDuration });
@@ -1847,13 +1859,14 @@ function attachPartyConnection(connection) {
   connection.on('data', message => receiveParty(message, 'peer'));
   connection.on('close', () => {
     if (room.connection !== connection) return;
+    partyConnectionStates(connection);
     room.connection = null;
     if (room.connected) showPartyDisconnected();
   });
   connection.on('error', error => {
     const diagnostic = logPartyPeerError(error, 'PeerJS data connection error');
     const status = room.isHost ? $('#partyStatus') : $('#joinStatus');
-    status.textContent = `${formatPartyPeerError(diagnostic)} Same-device fallback remains available.`;
+    status.textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates(connection))} · Same-device fallback remains available.`;
     status.style.color = '#ff8797';
     if (room.connection === connection && !room.connected) room.connection = null;
   });
@@ -1874,7 +1887,7 @@ function connectToHostPeer() {
   } catch (error) {
     room.connection = null;
     const diagnostic = logPartyPeerError(error, 'PeerJS connect initialization error');
-    $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+    $('#joinStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Checking for a same-device fallback...`;
     $('#joinStatus').style.color = '#ff8797';
   }
 }
@@ -1889,8 +1902,14 @@ function logPartyPeerError(error, source) {
   return diagnostic;
 }
 
-function partyPeerErrorMessage(error) {
-  return formatPartyPeerError(error);
+function partyConnectionStates(connection = room.connection) {
+  const peerConnection = connection?.peerConnection;
+  const dataChannel = connection?.dataChannel;
+  if (peerConnection?.iceConnectionState) room.peerStates.ice = peerConnection.iceConnectionState;
+  if (peerConnection?.connectionState) room.peerStates.connection = peerConnection.connectionState;
+  if (dataChannel?.readyState) room.peerStates.data = dataChannel.readyState;
+  else if (connection) room.peerStates.data = connection.open ? 'open' : 'connecting';
+  return { ...room.peerStates };
 }
 
 function startHostPeer() {
@@ -1907,13 +1926,13 @@ function startHostPeer() {
     peer.on('error', error => {
       if (room.peerClient !== peer) return;
       const diagnostic = logPartyPeerError(error, 'Host PeerJS error');
-      $('#partyStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Same-device fallback remains available.`;
+      $('#partyStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Same-device fallback remains available.`;
       $('#partyStatus').style.color = '#ff8797';
     });
   } catch (error) {
     room.peerClient = null;
     const diagnostic = logPartyPeerError(error, 'Host PeerJS initialization error');
-    $('#partyStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Same-device fallback remains available.`;
+    $('#partyStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Same-device fallback remains available.`;
     $('#partyStatus').style.color = '#ff8797';
   }
 }
@@ -1931,7 +1950,7 @@ function startJoinPeer() {
     peer.on('error', error => {
       if (room.peerClient !== peer) return;
       const diagnostic = logPartyPeerError(error, 'Joiner PeerJS error');
-      $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+      $('#joinStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Checking for a same-device fallback...`;
       $('#joinStatus').style.color = '#ff8797';
       if (!room.connected && error.type === 'peer-unavailable' && room.connection) {
         room.connection.close();
@@ -1941,7 +1960,7 @@ function startJoinPeer() {
   } catch (error) {
     room.peerClient = null;
     const diagnostic = logPartyPeerError(error, 'Joiner PeerJS initialization error');
-    $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+    $('#joinStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Checking for a same-device fallback...`;
     $('#joinStatus').style.color = '#ff8797';
   }
 }
@@ -1965,6 +1984,7 @@ function closePartyChannel(notify = false) {
   room.transport = 'broadcast';
   room.code = '';
   room.peerError = null;
+  room.peerStates = { ice: 'n/a', connection: 'n/a', data: 'n/a' };
 }
 
 function resetPartyModalView() {
@@ -2036,11 +2056,9 @@ function joinRoom(code) {
     clearInterval(room.peerRetryTimer);
     const previousError = room.peerError;
     const timeoutError = { type: 'connection-timeout', message: 'No host responded within 15 seconds.' };
-    logPartyPeerError(timeoutError, 'Join connection timeout');
-    const message = previousError?.type === 'network' || previousError?.type === 'server-error'
-      ? `${partyPeerErrorMessage(previousError)} No local host responded.`
-      : partyPeerErrorMessage(timeoutError);
-    $('#joinStatus').textContent = message;
+    console.error('[Party] Join connection timeout', timeoutError);
+    const message = formatPartyConnectionDiagnostics(previousError ?? timeoutError, partyConnectionStates());
+    $('#joinStatus').textContent = `${message} · 15s connect window elapsed · Local fallback ${room.channel ? 'listening' : 'unavailable'}.`;
     $('#joinStatus').style.color = '#ff8797';
   }, PARTY_CONNECT_TIMEOUT_MS);
 }

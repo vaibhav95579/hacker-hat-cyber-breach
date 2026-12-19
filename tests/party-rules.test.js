@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  formatPartyConnectionDiagnostics,
   formatPartyPeerError,
   mirrorPartyY,
   normalizePartyCode,
@@ -63,6 +64,14 @@ test('party rejects actions safely before duel state is initialized', () => {
 test('PeerJS diagnostics preserve the exact error type and message', () => {
   assert.equal(formatPartyPeerError({ type: 'peer-unavailable', message: 'Could not connect to peer.' }), 'PeerJS error (peer-unavailable): Could not connect to peer.');
   assert.equal(formatPartyPeerError(new Error('Signaling failed')), 'PeerJS error (unknown): Signaling failed');
+});
+
+test('connection diagnostics include PeerJS error and WebRTC transport states', () => {
+  assert.equal(formatPartyConnectionDiagnostics(
+    { type: 'network', message: 'ICE negotiation failed.' },
+    { ice: 'checking', connection: 'connecting', data: 'connecting' }
+  ), 'PeerJS network: ICE negotiation failed. · ICE checking · PC connecting · DC connecting');
+  assert.equal(formatPartyConnectionDiagnostics(null, {}), 'PeerJS no error · ICE n/a · PC n/a · DC n/a');
 });
 
 test('red party perspective mirrors arena coordinates while blue remains canonical', () => {
