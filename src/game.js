@@ -17,22 +17,17 @@ import {
   rankChangeLabel,
   resolveDuelClock
 } from './game-rules.js';
-import { formatPartyPeerError, mirrorPartyY, normalizePartyCode, partyPeerId } from './party-rules.js';
+import {
+  formatPartyPeerError,
+  mirrorPartyY,
+  normalizePartyCode,
+  PARTY_CONNECT_TIMEOUT_MS,
+  partyPeerConnectOptions,
+  partyPeerId,
+  partyPeerOptions
+} from './party-rules.js';
 
 const $ = selector => document.querySelector(selector);
-const peerOptions = () => ({
-  host: '0.peerjs.com',
-  port: 443,
-  path: '/',
-  secure: true,
-  debug: 2,
-  config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' }
-    ]
-  }
-});
 const canvas = $('#gameCanvas');
 const ctx = canvas.getContext('2d');
 const arena = $('#arenaFrame');
@@ -116,7 +111,7 @@ let canvasWidth = 0;
 let canvasHeight = 0;
 let room = {
   code: '', channel: null, role: 'attacker', matchMode: 'duel', duelDuration: 60,
-  connected: false, isHost: false, id: '', peer: '', helloTimer: null,
+  connected: false, isHost: false, id: '', peer: '', peerReady: false, helloTimer: null,
   peerClient: null, connection: null, transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null
 };
 let aiLane = 0;
@@ -1564,7 +1559,12 @@ function showPartyDisconnected() {
 function receiveParty(message, transport = 'broadcast') {
   if (!message || message.sender === room.id) return;
   if (transport === 'peer') room.transport = 'peer';
-  if (message.type === 'hello' && room.isHost) {
+  if (message.type === 'host-ack' && !room.isHost) {
+    clearJoinConnectTimeout();
+    room.duelDuration = [60, 90].includes(message.timerDuration) ? message.timerDuration : room.duelDuration;
+    $('#joinStatus').textContent = 'Host reached. Syncing room settings...';
+    $('#joinStatus').style.color = '#53dca8';
+  } else if (message.type === 'hello' && room.isHost) {
     if (transport === 'broadcast' && room.transport === 'peer') return;
     if (room.connected && room.peer !== message.sender && transport !== 'peer') return;
     if (transport === 'peer') room.transport = 'peer';
@@ -1588,7 +1588,7 @@ function receiveParty(message, transport = 'broadcast') {
     if (DIFFICULTY_PROFILES[message.difficulty]) setDifficulty(message.difficulty);
     clearInterval(room.helloTimer);
     clearInterval(room.peerRetryTimer);
-    clearTimeout(room.connectTimeout);
+    clearJoinConnectTimeout();
     $('#joinStatus').textContent = 'Connected as Red. Waiting for the host to start Duel Blitz.';
     $('#joinStatus').style.color = '#53dca8';
     toast('Party link established');
@@ -1618,6 +1618,11 @@ function receiveParty(message, transport = 'broadcast') {
   }
 }
 
+function clearJoinConnectTimeout() {
+  clearTimeout(room.connectTimeout);
+  room.connectTimeout = null;
+}
+
 function attachPartyConnection(connection) {
   if (room.isHost && room.connection && room.connection !== connection) {
     connection.close();
@@ -1627,7 +1632,12 @@ function attachPartyConnection(connection) {
   connection.on('open', () => {
     if (room.connection !== connection) return;
     room.transport = 'peer';
-    if (!room.isHost) sendParty({ type: 'hello' });
+    if (room.isHost) {
+      sendParty({ type: 'host-ack', timerDuration: room.duelDuration });
+    } else {
+      clearJoinConnectTimeout();
+      sendParty({ type: 'hello' });
+    }
   });
   connection.on('data', message => receiveParty(message, 'peer'));
   connection.on('close', () => {
@@ -1653,9 +1663,9 @@ function openBroadcastChannel() {
 }
 
 function connectToHostPeer() {
-  if (room.isHost || !room.peerClient || room.connection || room.connected) return;
+  if (room.isHost || !room.peerClient || !room.peerReady || room.connection || room.connected) return;
   try {
-    attachPartyConnection(room.peerClient.connect(partyPeerId(room.code), { reliable: true }));
+    attachPartyConnection(room.peerClient.connect(partyPeerId(room.code), partyPeerConnectOptions()));
   } catch (error) {
     room.connection = null;
     const diagnostic = logPartyPeerError(error, 'PeerJS connect initialization error');
@@ -1680,7 +1690,7 @@ function partyPeerErrorMessage(error) {
 
 function startHostPeer() {
   try {
-    const peer = new Peer(partyPeerId(room.code), peerOptions());
+    const peer = new Peer(partyPeerId(room.code), partyPeerOptions());
     room.peerClient = peer;
     peer.on('open', id => {
       if (room.peerClient !== peer) return;
@@ -1705,11 +1715,12 @@ function startHostPeer() {
 
 function startJoinPeer() {
   try {
-    const peer = new Peer(undefined, peerOptions());
+    const peer = new Peer(undefined, partyPeerOptions());
     room.peerClient = peer;
     peer.on('open', id => {
       if (room.peerClient !== peer) return;
       room.id = id;
+      room.peerReady = true;
       connectToHostPeer();
     });
     peer.on('error', error => {
@@ -1743,6 +1754,7 @@ function closePartyChannel(notify = false) {
   room.connection = null;
   room.peerClient = null;
   room.isHost = false;
+  room.peerReady = false;
   room.peer = '';
   room.id = '';
   room.transport = 'broadcast';
@@ -1813,18 +1825,19 @@ function joinRoom(code) {
   }, 400);
   room.peerRetryTimer = setInterval(connectToHostPeer, 900);
   room.connectTimeout = setTimeout(() => {
+    room.connectTimeout = null;
     if (room.connected) return;
     clearInterval(room.helloTimer);
     clearInterval(room.peerRetryTimer);
     const previousError = room.peerError;
-    const timeoutError = { type: 'connection-timeout', message: 'No host responded within 10 seconds.' };
+    const timeoutError = { type: 'connection-timeout', message: 'No host responded within 15 seconds.' };
     logPartyPeerError(timeoutError, 'Join connection timeout');
     const message = previousError?.type === 'network' || previousError?.type === 'server-error'
       ? `${partyPeerErrorMessage(previousError)} No local host responded.`
       : partyPeerErrorMessage(timeoutError);
     $('#joinStatus').textContent = message;
     $('#joinStatus').style.color = '#ff8797';
-  }, 10000);
+  }, PARTY_CONNECT_TIMEOUT_MS);
 }
 
 function showRanks() { renderRanks(); ranksDialog.showModal(); }

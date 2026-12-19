@@ -1,3 +1,28 @@
+export const PARTY_CONNECT_TIMEOUT_MS = 15000;
+
+export function partyPeerOptions() {
+  return {
+    host: '0.peerjs.com',
+    port: 443,
+    path: '/',
+    secure: true,
+    debug: 2,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:openrelay.metered.ca:80' },
+        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+      ]
+    }
+  };
+}
+
+export function partyPeerConnectOptions() {
+  return { reliable: true, serialization: 'json' };
+}
+
 export function normalizePartyCode(code) {
   const roomCode = String(code).trim().toUpperCase();
   if (!/^[A-Z0-9]{4}$/.test(roomCode)) throw new RangeError('Room codes must contain four letters or numbers.');
