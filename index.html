@@ -35,16 +35,15 @@
               <span class="pool-stat"><b class="bug-mini">✹</b> POOL <b id="poolValue">20</b></span>
             </div>
           </div>
+          <section class="duel-hud hidden" id="duelHud" aria-live="polite" aria-label="Duel Blitz score">
+            <div class="duel-team-score blue-team"><small>PLAYER // BLUE</small><strong id="duelBlueScore">0</strong><span class="duel-buffs" id="duelBlueBuffs"></span></div>
+            <div class="duel-clock"><strong id="duelTimer">60</strong><small id="duelClockLabel">SECONDS</small></div>
+            <div class="duel-team-score red-team"><small>RIVAL // RED</small><strong id="duelRedScore">0</strong><span class="duel-buffs" id="duelRedBuffs"></span></div>
+          </section>
           <div class="arena-frame" id="arenaFrame">
             <canvas id="gameCanvas" aria-label="Cyber Breach game arena"></canvas>
             <div class="canvas-vignette"></div>
             <div class="breach-badge" id="breachBadge"><span class="alert-mark">!</span> BREACH DETECTED!</div>
-            <section class="duel-hud hidden" id="duelHud" aria-live="polite" aria-label="Duel Blitz score">
-              <div class="duel-team-score blue-team"><small>PLAYER // BLUE</small><strong id="duelBlueScore">0</strong><span class="duel-buffs" id="duelBlueBuffs"></span></div>
-              <div class="duel-clock"><strong id="duelTimer">60</strong><small id="duelClockLabel">SECONDS</small></div>
-              <div class="duel-team-score red-team"><small>RIVAL // RED</small><strong id="duelRedScore">0</strong><span class="duel-buffs" id="duelRedBuffs"></span></div>
-            </section>
-
             <section class="round-overlay hidden" id="roundOverlay" aria-live="assertive">
               <div class="round-card" id="roundCard">
                 <div class="round-eyebrow" id="roundEyebrow">INCOMING TRANSMISSION</div>
