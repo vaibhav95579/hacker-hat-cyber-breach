@@ -293,6 +293,7 @@ body.rank-drawer-open { overflow: hidden; }
 .arena-top-stats .bug-mini { color: var(--red); font-size: 14px; }
 .arena-frame { position: relative; width: 100%; height: auto; flex: 1 1 0; min-height: 0; margin-inline: auto; overflow: hidden; border: 1px solid #2c3948; border-radius: 7px; background: #0e151d; box-shadow: 0 22px 65px #00000040, inset 0 0 45px #00aeef0a; }
 #gameCanvas { width: 100%; height: 100%; display: block; touch-action: manipulation; cursor: crosshair; }
+@media (pointer: coarse) { #gameCanvas { cursor: auto; } }
 .canvas-vignette { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, #0d141a24 0%, transparent 20%, transparent 79%, #ff2e4d08 100%); }
 .arena-frame.safety-active { box-shadow: 0 0 24px #ff2e4d23, inset 0 0 70px #ff2e4d14; }
 .arena-frame.safety-active .canvas-vignette { background: radial-gradient(ellipse at 50% 100%, #ff2e4d19, transparent 70%); animation: dangerPulse 1.6s ease-in-out infinite alternate; }

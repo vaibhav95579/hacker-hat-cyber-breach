@@ -8,6 +8,9 @@ import {
   attackerSpawnY,
   attackerStackHp,
   canSpawnDuelBug,
+  canvasPixelRatio,
+  canvasPointFromClient,
+  clampFrameDelta,
   duelBuffAiContendChance,
   duelBuffAiReactionDelay,
   duelBuffAiShouldContend,
@@ -19,7 +22,8 @@ import {
   mostUrgentBug,
   rankChangeLabel,
   resolveDuelClock,
-  safetyAlertStarted
+  safetyAlertStarted,
+  safetySirenShouldPlay
 } from '../src/game-rules.js';
 
 test('AI tap cadence matches the selected difficulty', () => {
@@ -89,6 +93,33 @@ test('safety alerts fire only on a new crossing into danger', () => {
   assert.equal(safetyAlertStarted(true, true), false);
   assert.equal(safetyAlertStarted(true, false), false);
   assert.equal(safetyAlertStarted(false, false), false);
+});
+
+test('canvas pointer mapping scales client coordinates into logical canvas space', () => {
+  const rect = { left: 20, top: 40, width: 400, height: 300 };
+  assert.deepEqual(canvasPointFromClient(220, 190, rect, 800, 600), { x: 400, y: 300 });
+  assert.deepEqual(canvasPointFromClient(420, 340, rect, 400, 300), { x: 400, y: 300 });
+});
+
+test('touch rendering caps backing resolution while retaining desktop resolution', () => {
+  assert.equal(canvasPixelRatio(3, true), 1.5);
+  assert.equal(canvasPixelRatio(1, true), 1);
+  assert.equal(canvasPixelRatio(3, false), 2);
+});
+
+test('frame delta stays bounded after a long frame or invalid timestamp', () => {
+  assert.equal(clampFrameDelta(2), 0.035);
+  assert.equal(clampFrameDelta(0.016), 0.016);
+  assert.equal(clampFrameDelta(-1), 0);
+  assert.equal(clampFrameDelta(Number.NaN), 0);
+});
+
+test('safety siren stays active only during audible gameplay danger', () => {
+  assert.equal(safetySirenShouldPlay('playing', false, false, true), true);
+  assert.equal(safetySirenShouldPlay('playing', true, false, true), false);
+  assert.equal(safetySirenShouldPlay('playing', false, true, true), false);
+  assert.equal(safetySirenShouldPlay('ended', false, false, true), false);
+  assert.equal(safetySirenShouldPlay('playing', false, false, false), false);
 });
 
 test('Duel Blitz spawns are restricted to each team’s own half', () => {

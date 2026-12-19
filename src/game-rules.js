@@ -99,6 +99,27 @@ export function safetyAlertStarted(previousDanger, nextDanger) {
   return !previousDanger && nextDanger;
 }
 
+export function canvasPointFromClient(clientX, clientY, rect, logicalWidth = rect.width, logicalHeight = rect.height) {
+  if (!rect.width || !rect.height) return { x: 0, y: 0 };
+  return {
+    x: (clientX - rect.left) * (logicalWidth / rect.width),
+    y: (clientY - rect.top) * (logicalHeight / rect.height)
+  };
+}
+
+export function canvasPixelRatio(devicePixelRatio, coarsePointer) {
+  const ratio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return Math.min(ratio, coarsePointer ? 1.5 : 2);
+}
+
+export function clampFrameDelta(deltaSeconds, maximum = 0.035) {
+  return Number.isFinite(deltaSeconds) ? Math.min(maximum, Math.max(0, deltaSeconds)) : 0;
+}
+
+export function safetySirenShouldPlay(currentPhase, muted, hidden, danger) {
+  return currentPhase === 'playing' && !muted && !hidden && danger;
+}
+
 export function canSpawnDuelBug(team, y, height) {
   return team === 'blue' ? y > height / 2 : y < height / 2;
 }

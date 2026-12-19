@@ -7,6 +7,9 @@ import {
   attackerSpawnY,
   attackerStackHp,
   canSpawnDuelBug,
+  canvasPixelRatio,
+  canvasPointFromClient,
+  clampFrameDelta,
   duelBuffAiShouldContend,
   duelBuffAiReactionDelay,
   duelBuffSpawnInterval,
@@ -16,7 +19,8 @@ import {
   mostUrgentBug,
   rankChangeLabel,
   resolveDuelClock,
-  safetyAlertStarted
+  safetyAlertStarted,
+  safetySirenShouldPlay
 } from './game-rules.js';
 import {
   formatPartyConnectionDiagnostics,
@@ -39,6 +43,7 @@ import {
 const $ = selector => document.querySelector(selector);
 const canvas = $('#gameCanvas');
 const ctx = canvas.getContext('2d');
+const coarsePointerQuery = window.matchMedia?.('(pointer: coarse)');
 const arena = $('#arenaFrame');
 const gameLayout = $('.game-layout');
 const menuOverlay = $('#menuOverlay');
@@ -83,6 +88,10 @@ let muted = false;
 let audioContext;
 let sirenOscillator;
 let sirenGain;
+let sirenLfo;
+let sirenLfoGain;
+let sirenResumePending = false;
+let canvasResizeObserver;
 let mode = 'duel';
 let role = 'attacker';
 let duelSide = 'blue';
@@ -125,6 +134,7 @@ let aiTarget = null;
 let shake = 0;
 let safetyActive = false;
 let pointer = { x: 0, y: 0, vx: 0, vy: 0, visible: false, tap: 0 };
+let tapRipple = { x: 0, y: 0, life: 0, maxLife: .32 };
 let canvasWidth = 0;
 let canvasHeight = 0;
 let room = {
@@ -273,7 +283,7 @@ function audio() {
   if (muted) return null;
   try {
     audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audioContext.state === 'suspended') audioContext.resume();
+    if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
     return audioContext;
   } catch { return null; }
 }
@@ -305,51 +315,88 @@ function sound(name) {
 }
 
 function startSiren() {
-  if (muted || document.hidden || phase !== 'playing' || sirenOscillator) return;
+  if (!safetySirenShouldPlay(phase, muted, document.hidden, currentSafetyDanger()) || sirenOscillator) return;
   const ac = audio();
   if (!ac) return;
+  if (ac.state === 'suspended') {
+    if (sirenResumePending) return;
+    sirenResumePending = true;
+    ac.resume().then(() => {
+      sirenResumePending = false;
+      syncSiren();
+    }).catch(() => { sirenResumePending = false; });
+    return;
+  }
   const oscillator = ac.createOscillator();
   const gain = ac.createGain();
+  const lfo = ac.createOscillator();
+  const lfoGain = ac.createGain();
   sirenOscillator = oscillator;
   sirenGain = gain;
+  sirenLfo = lfo;
+  sirenLfoGain = lfoGain;
   oscillator.type = 'triangle';
-  oscillator.frequency.setValueAtTime(590, ac.currentTime);
-  oscillator.frequency.exponentialRampToValueAtTime(840, ac.currentTime + .18);
-  oscillator.frequency.exponentialRampToValueAtTime(520, ac.currentTime + .5);
-  gain.gain.setValueAtTime(.0001, ac.currentTime);
-  gain.gain.linearRampToValueAtTime(.018, ac.currentTime + .025);
-  gain.gain.exponentialRampToValueAtTime(.0001, ac.currentTime + .62);
+  oscillator.frequency.setValueAtTime(650, ac.currentTime);
+  lfo.type = 'sine';
+  lfo.frequency.setValueAtTime(1.35, ac.currentTime);
+  lfoGain.gain.setValueAtTime(150, ac.currentTime);
+  gain.gain.setValueAtTime(.018, ac.currentTime);
+  lfo.connect(lfoGain).connect(oscillator.frequency);
   oscillator.connect(gain).connect(ac.destination);
   oscillator.onended = () => {
     if (sirenOscillator !== oscillator) return;
     sirenOscillator = null;
     sirenGain = null;
+    sirenLfo = null;
+    sirenLfoGain = null;
     oscillator.disconnect();
     gain.disconnect();
+    lfo.disconnect();
+    lfoGain.disconnect();
   };
   oscillator.start(ac.currentTime);
-  oscillator.stop(ac.currentTime + .65);
+  lfo.start(ac.currentTime);
 }
 
 function stopSiren() {
   const oscillator = sirenOscillator;
   const gain = sirenGain;
+  const lfo = sirenLfo;
+  const lfoGain = sirenLfoGain;
   sirenOscillator = null;
   sirenGain = null;
+  sirenLfo = null;
+  sirenLfoGain = null;
   if (oscillator) {
     oscillator.onended = null;
     try { oscillator.stop(); } catch { /* Already stopped. */ }
     oscillator.disconnect();
   }
+  if (lfo) {
+    try { lfo.stop(); } catch { /* Already stopped. */ }
+    lfo.disconnect();
+  }
   gain?.disconnect();
+  lfoGain?.disconnect();
+}
+
+function currentSafetyDanger() {
+  return isDuelMode() ? duelSafety.blue || duelSafety.red : safetyActive;
+}
+
+function syncSiren() {
+  if (safetySirenShouldPlay(phase, muted, document.hidden, currentSafetyDanger())) startSiren();
+  else stopSiren();
 }
 
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(rect.width * ratio);
-  canvas.height = Math.round(rect.height * ratio);
+  const ratio = canvasPixelRatio(window.devicePixelRatio || 1, Boolean(coarsePointerQuery?.matches));
+  const backingWidth = Math.round(rect.width * ratio);
+  const backingHeight = Math.round(rect.height * ratio);
+  if (canvas.width !== backingWidth) canvas.width = backingWidth;
+  if (canvas.height !== backingHeight) canvas.height = backingHeight;
   canvasWidth = rect.width;
   canvasHeight = rect.height;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -426,6 +473,7 @@ function startGame(selectedMode, isParty = false, remoteStart = false) {
   particles = [];
   floaters = [];
   rings = [];
+  tapRipple.life = 0;
   score = 0;
   poolLeft = 20;
   spawned = 0;
@@ -507,15 +555,25 @@ function showMenu() {
 }
 
 function addFloater(x, y, text, color = '#d9f7ff') {
+  const maximum = coarsePointerQuery?.matches ? 18 : 48;
+  if (floaters.length >= maximum) floaters.shift();
   floaters.push({ x, y, text, color, life: .9, maxLife: .9 });
 }
 
 function burst(x, y, color, amount = 14) {
-  for (let i = 0; i < amount; i++) {
+  const maximum = coarsePointerQuery?.matches ? 100 : 260;
+  const count = Math.min(amount, Math.max(0, maximum - particles.length));
+  for (let i = 0; i < count; i++) {
     const angle = Math.random() * Math.PI * 2;
     const speed = 35 + Math.random() * 145;
     particles.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: .35 + Math.random() * .55, maxLife: .9, size: 1 + Math.random() * 3, color });
   }
+}
+
+function addRing(ring) {
+  const maximum = coarsePointerQuery?.matches ? 18 : 44;
+  if (rings.length >= maximum) rings.shift();
+  rings.push(ring);
 }
 
 function bugRadius(hp) { return 16 + Math.min(17, Math.max(0, hp - 1)) * 1.05; }
@@ -545,7 +603,7 @@ function upgradeBug(bug, fromRemote = false) {
   bug.upgrade = .42;
   score += 2;
   addFloater(bug.x, bug.y - bug.r - 5, `+${bug.hp} HP`, '#69d9ff');
-  rings.push({ x: bug.x, y: bug.y, radius: bug.r, life: .42, color: '#00aeef' });
+  addRing({ x: bug.x, y: bug.y, radius: bug.r, life: .42, color: '#00aeef' });
   burst(bug.x, bug.y, '#00aeef', 8);
   sound('upgrade');
   if (!fromRemote && mode === 'party' && role === 'attacker') sendParty({ type: 'upgrade', id: bug.id, hp: bug.hp });
@@ -636,7 +694,7 @@ function showDuelBuffPickup(team, key, x, y) {
   const claimant = team === duelSide ? 'PLAYER GRABBED' : 'RIVAL STOLE';
   const ringColor = buff.color;
   addFloater(x, y, `${claimant} ${buff.short}!`, ringColor);
-  rings.push({ x, y, radius: 24, life: .65, color: ringColor });
+  addRing({ x, y, radius: 24, life: .65, color: ringColor });
   burst(x, y, ringColor, 18);
   sound('buff');
 }
@@ -669,7 +727,7 @@ function spawnDuelBuffOrb() {
   };
   buffOrbs.push(orb);
   addFloater(orb.x, orb.y - 31, `CONTESTED BUFF // ${DUEL_BUFFS[key].short}`, '#ffe59a');
-  rings.push({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
+  addRing({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
   burst(orb.x, orb.y, '#f6d675', 12);
   if (duelParty && room.isHost) broadcastDuelEvent({ type: 'duel-buff-orb-spawn', orb: serializeDuelOrb(orb) });
   return orb;
@@ -728,7 +786,7 @@ function upgradeDuelBug(bug, team, actionId = null) {
   bug.r = bugRadius(bug.hp);
   bug.upgrade = .48;
   addFloater(bug.x, bug.y - bug.r - 5, `+${bug.hp} HP · SPEED`, team === 'blue' ? '#73e6ff' : '#ff8797');
-  rings.push({ x: bug.x, y: bug.y, radius: bug.r, life: .48, color: team === 'blue' ? '#00aeef' : '#ff2e4d' });
+  addRing({ x: bug.x, y: bug.y, radius: bug.r, life: .48, color: team === 'blue' ? '#00aeef' : '#ff2e4d' });
   burst(bug.x, bug.y, team === 'blue' ? '#00aeef' : '#ff2e4d', 8);
   sound('upgrade');
   if (duelParty && room.isHost) broadcastDuelEvent({ type: 'duel-bug-update', bug: serializeDuelBug(bug), actionId });
@@ -744,7 +802,7 @@ function damageDuelBug(bug, team, actionId = null) {
   bug.hit = .2;
   sound('tap');
   shake = Math.max(shake, 2.2);
-  if (overclockActive) rings.push({ x: bug.x, y: bug.y, radius: bug.r + 5, life: .32, color: '#ffc34d' });
+  if (overclockActive) addRing({ x: bug.x, y: bug.y, radius: bug.r + 5, life: .32, color: '#ffc34d' });
   if (!bug.hp) {
     bugs = bugs.filter(item => item.id !== bug.id);
     addFloater(bug.x, bug.y, 'SQUASHED', team === 'blue' ? '#7ceaff' : '#ff91a0');
@@ -957,12 +1015,13 @@ function updateDuelSafety() {
   duelSafety = { blue: blueDanger, red: redDanger };
   arena.classList.toggle('duel-blue-danger', blueDanger);
   arena.classList.toggle('duel-red-danger', redDanger);
-  if (!blueDanger && !redDanger) stopSiren();
+  syncSiren();
 }
 
-function handleArenaTap(x, y) {
+function handleArenaTap(x, y, isTouch = false) {
   if (phase !== 'playing') return;
-  pointer = { x, y, visible: true, tap: .2 };
+  if (isTouch) tapRipple = { x, y, life: .32, maxLife: .32 };
+  else if (role === 'attacker' || isDuelMode()) pointer = { ...pointer, x, y, visible: true, tap: .2 };
   if (isDuelMode()) {
     sendDuelAction(x, y);
     return;
@@ -1063,7 +1122,7 @@ function processAi(dt) {
         target.r = bugRadius(target.hp);
         target.upgrade = .45;
         addFloater(target.x, target.y - target.r - 5, `+${addedHp} HP`, '#ff8294');
-        rings.push({ x: target.x, y: target.y, radius: target.r, life: .42, color: '#ff2e4d' });
+        addRing({ x: target.x, y: target.y, radius: target.r, life: .42, color: '#ff2e4d' });
         burst(target.x, target.y, '#ff2e4d', 8);
         sound('upgrade');
       }
@@ -1245,7 +1304,7 @@ function applyDuelEvent(message) {
     });
     if (!existing) buffOrbs.push(orb);
     addFloater(orb.x, orb.y - 31, `CONTESTED BUFF // ${DUEL_BUFFS[orb.key].short}`, '#ffe59a');
-    rings.push({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
+    addRing({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
     burst(orb.x, orb.y, '#f6d675', 12);
   } else if (message.type === 'duel-buff-claimed') {
     buffOrbs = buffOrbs.filter(orb => orb.id !== message.orbId);
@@ -1411,9 +1470,9 @@ function updateGame(dt) {
         arena.classList.toggle('safety-active', safetyActive);
         $('#breachBadge').classList.toggle('visible', safetyActive);
         if (newCrossing) startSiren();
-        else stopSiren();
         updateHud();
       }
+      syncSiren();
       if (role === 'defender') maybeDefenderWin();
     }
   }
@@ -1431,15 +1490,12 @@ function updateGame(dt) {
   rings = rings.filter(r => r.life > 0);
   pointer.tap = Math.max(0, pointer.tap - dt);
   duelAiPointer.tap = Math.max(0, duelAiPointer.tap - dt);
+  tapRipple.life = Math.max(0, tapRipple.life - dt);
   shake = Math.max(0, shake - dt * 27);
 }
 
 function drawBackground(time) {
-  const gradient = ctx.createLinearGradient(0, 0, 0, canvasHeight);
-  gradient.addColorStop(0, '#0f1821');
-  gradient.addColorStop(.72, '#101820');
-  gradient.addColorStop(1, '#16181e');
-  ctx.fillStyle = gradient;
+  ctx.fillStyle = '#101820';
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
   ctx.save();
   ctx.strokeStyle = '#7b9ab00c';
@@ -1467,13 +1523,10 @@ function drawSafetyLine(time) {
   const color = danger ? '#ff2e4d' : '#00aeef';
   const pulse = .38 + Math.sin(time / 160) * .12;
   ctx.save();
-  const shade = ctx.createLinearGradient(0, y, 0, canvasHeight);
-  shade.addColorStop(0, danger ? '#ff2e4d18' : '#00aeef12');
-  shade.addColorStop(1, danger ? '#ff2e4d08' : '#00aeef04');
-  ctx.fillStyle = shade;
+  ctx.fillStyle = danger ? '#ff2e4d10' : '#00aeef0a';
   ctx.fillRect(0, y, canvasWidth, canvasHeight - y);
-  ctx.shadowColor = color;
-  ctx.shadowBlur = danger ? 19 : 13;
+  const enableGlow = !coarsePointerQuery?.matches && bugs.length < 24;
+  if (enableGlow) { ctx.shadowColor = color; ctx.shadowBlur = danger ? 19 : 13; }
   ctx.strokeStyle = color;
   ctx.globalAlpha = pulse + (danger ? .3 : 0);
   ctx.lineWidth = 2;
@@ -1496,21 +1549,20 @@ function drawDuelArena(time) {
   const redSafety = canvasHeight * (redOnBottom ? .84 : .16);
   const blueSafety = canvasHeight * (redOnBottom ? .16 : .84);
   const pulse = .38 + Math.sin(time / 155) * .14;
+  const enableGlow = !coarsePointerQuery?.matches && bugs.length < 24;
   ctx.save();
-  const upperWash = ctx.createLinearGradient(0, 0, 0, mid);
-  upperWash.addColorStop(0, redOnBottom ? '#00aeef12' : '#ff2e4d0d');
-  upperWash.addColorStop(1, redOnBottom ? '#00aeef03' : '#ff2e4d03');
-  ctx.fillStyle = upperWash; ctx.fillRect(0, 0, canvasWidth, mid);
-  const lowerWash = ctx.createLinearGradient(0, mid, 0, canvasHeight);
-  lowerWash.addColorStop(0, redOnBottom ? '#ff2e4d03' : '#00aeef03');
-  lowerWash.addColorStop(1, redOnBottom ? '#ff2e4d12' : '#00aeef12');
-  ctx.fillStyle = lowerWash; ctx.fillRect(0, mid, canvasWidth, canvasHeight - mid);
+  ctx.fillStyle = redOnBottom ? '#00aeef08' : '#ff2e4d08';
+  ctx.fillRect(0, 0, canvasWidth, mid);
+  ctx.fillStyle = redOnBottom ? '#ff2e4d08' : '#00aeef08';
+  ctx.fillRect(0, mid, canvasWidth, canvasHeight - mid);
 
   ctx.setLineDash([8, 8]);
   ctx.lineWidth = 2;
   ctx.strokeStyle = duelMidlineFlash > 0 ? '#ff8192' : '#c7d7e366';
-  ctx.shadowColor = duelMidlineFlash > 0 ? '#ff2e4d' : '#00aeef';
-  ctx.shadowBlur = duelMidlineFlash > 0 ? 20 : 8;
+  if (enableGlow) {
+    ctx.shadowColor = duelMidlineFlash > 0 ? '#ff2e4d' : '#00aeef';
+    ctx.shadowBlur = duelMidlineFlash > 0 ? 20 : 8;
+  }
   ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(canvasWidth, mid); ctx.stroke();
   ctx.setLineDash([]);
   ctx.shadowBlur = 0;
@@ -1520,7 +1572,7 @@ function drawDuelArena(time) {
   const drawLine = (y, color, label, active, shielded = false) => {
     ctx.save();
     if (shielded) color = '#8cff67';
-    ctx.shadowColor = color; ctx.shadowBlur = shielded ? 28 : active ? 23 : 12;
+    if (enableGlow) { ctx.shadowColor = color; ctx.shadowBlur = shielded ? 28 : active ? 23 : 12; }
     ctx.globalAlpha = shielded ? .96 : active ? .95 : pulse;
     ctx.strokeStyle = color; ctx.lineWidth = shielded ? 3.5 : active ? 3 : 2;
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
@@ -1545,20 +1597,22 @@ function drawDuelArena(time) {
   ctx.restore();
 }
 
-function drawBug(bug, time) {
+function drawBug(bug, time, drawY = bug.y) {
   const hpPower = Math.min(1, Math.max(0, (bug.hp - 1) / 10));
   const radius = bug.r + Math.sin(bug.pulse) * 1.1;
   const teamColor = bug.team === 'blue' ? '#00aeef' : bug.team === 'red' ? '#ff2e4d' : '#ff2e4d';
   const brightColor = bug.team === 'blue' ? '#83f1ff' : '#ff95a4';
   const glow = bug.hit > 0 ? '#fff1f4' : hpPower > .68 ? brightColor : teamColor;
+  const enableGlow = !coarsePointerQuery?.matches && bugs.length < 24;
   const empSlowed = Boolean(isDuelMode() && duel && bug.team && duel.buffs[bug.team === 'blue' ? 'red' : 'blue'].emp > 0);
   const turboActive = Boolean(isDuelMode() && duel && bug.team && duel.buffs[bug.team].turbo > 0);
   ctx.save();
-  ctx.translate(bug.x, bug.y);
+  ctx.translate(bug.x, drawY);
   if (empSlowed) {
     ctx.save();
     ctx.globalAlpha = .68 + Math.sin(time / 95) * .16;
-    ctx.strokeStyle = '#9cf7ff'; ctx.lineWidth = 1.5; ctx.shadowColor = '#6defff'; ctx.shadowBlur = 14;
+    ctx.strokeStyle = '#9cf7ff'; ctx.lineWidth = 1.5;
+    if (enableGlow) { ctx.shadowColor = '#6defff'; ctx.shadowBlur = 14; }
     ctx.beginPath(); ctx.arc(0, 0, radius + 5, 0, Math.PI * 2); ctx.stroke();
     ctx.lineWidth = 1;
     for (let i = 0; i < 4; i++) {
@@ -1574,7 +1628,7 @@ function drawBug(bug, time) {
     const trailLength = 14 + (bug.upgrades || 0) * 3 + (turboActive ? 18 : 0);
     ctx.globalAlpha = turboActive ? .72 : .25 + Math.min(.35, (bug.upgrades || 0) * .07);
     ctx.strokeStyle = turboActive ? '#ff62bd' : teamColor; ctx.lineWidth = (turboActive ? 3 : 2) + Math.min(3, (bug.upgrades || 0) * .4);
-    ctx.shadowColor = turboActive ? '#ff8b38' : teamColor; ctx.shadowBlur = turboActive ? 17 : 12;
+    if (enableGlow) { ctx.shadowColor = turboActive ? '#ff8b38' : teamColor; ctx.shadowBlur = turboActive ? 17 : 12; }
     ctx.beginPath(); ctx.moveTo(-radius * .35, direction * radius * .4); ctx.lineTo(-radius * .35, direction * (radius + trailLength));
     ctx.moveTo(radius * .35, direction * radius * .4); ctx.lineTo(radius * .35, direction * (radius + trailLength)); ctx.stroke();
     if (turboActive) {
@@ -1587,8 +1641,10 @@ function drawBug(bug, time) {
     }
     ctx.restore();
   }
-  ctx.shadowColor = glow;
-  ctx.shadowBlur = 14 + hpPower * 17 + (bug.upgrade > 0 ? 9 : 0);
+  if (enableGlow) {
+    ctx.shadowColor = glow;
+    ctx.shadowBlur = 14 + hpPower * 17 + (bug.upgrade > 0 ? 9 : 0);
+  }
   ctx.lineCap = 'round';
   ctx.strokeStyle = bug.hit > 0 ? '#fff' : hpPower > .68 ? brightColor : (bug.team ? teamColor : '#ff526d');
   ctx.lineWidth = 2;
@@ -1600,16 +1656,16 @@ function drawBug(bug, time) {
     }
   }
   ctx.beginPath(); ctx.moveTo(-5, -radius * .6); ctx.quadraticCurveTo(-15, -radius - 9, -10, -radius - 14); ctx.moveTo(5, -radius * .6); ctx.quadraticCurveTo(15, -radius - 9, 10, -radius - 14); ctx.stroke();
-  const bodyGradient = ctx.createRadialGradient(-radius * .3, -radius * .4, 2, 0, 0, radius);
-  bodyGradient.addColorStop(0, bug.hit > 0 ? '#fff' : hpPower > .68 ? brightColor : bug.team === 'blue' ? '#54dfff' : '#ff687c');
-  bodyGradient.addColorStop(.48, bug.team === 'blue' ? '#075170' : hpPower > .68 ? '#712454' : '#8c2539');
-  bodyGradient.addColorStop(1, bug.team === 'blue' ? '#101d2a' : '#251622');
-  ctx.fillStyle = bodyGradient;
+  ctx.fillStyle = bug.hit > 0 ? '#dffaff' : bug.team === 'blue' ? '#075170' : hpPower > .68 ? '#712454' : '#8c2539';
   ctx.beginPath(); ctx.ellipse(0, 0, radius * 1.04, radius * .83, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = .24;
+  ctx.fillStyle = brightColor;
+  ctx.beginPath(); ctx.ellipse(-radius * .22, -radius * .28, radius * .48, radius * .22, -.2, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
   ctx.strokeStyle = glow;
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  ctx.shadowBlur = 7;
+  if (enableGlow) ctx.shadowBlur = 7;
   ctx.fillStyle = '#fff4f4';
   ctx.beginPath(); ctx.arc(-radius * .36, -radius * .18, Math.max(1.7, radius * .1), 0, Math.PI * 2); ctx.arc(radius * .36, -radius * .18, Math.max(1.7, radius * .1), 0, Math.PI * 2); ctx.fill();
   ctx.shadowBlur = 0;
@@ -1621,12 +1677,12 @@ function drawBug(bug, time) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `700 ${Math.max(12, Math.min(21, radius * .78))}px "JetBrains Mono", monospace`;
-  ctx.shadowColor = '#fff'; ctx.shadowBlur = 4;
+  if (enableGlow) { ctx.shadowColor = '#fff'; ctx.shadowBlur = 4; }
   ctx.fillText(String(bug.hp), 0, bug.hp > 1 ? radius * .18 : radius * .19);
   ctx.restore();
 }
 
-function drawBuffOrb(orb) {
+function drawBuffOrb(orb, drawY = orb.y) {
   const buff = DUEL_BUFFS[orb.key];
   if (!buff) return;
   const color = '#f6d675';
@@ -1634,15 +1690,10 @@ function drawBuffOrb(orb) {
   const radius = orb.radius + Math.sin(orb.pulse) * 2;
   const progress = Math.max(0, Math.min(1, orb.life / orb.maxLife));
   ctx.save();
-  ctx.translate(orb.x, orb.y);
+  ctx.translate(orb.x, drawY);
   ctx.globalAlpha = (orb.claimPending ? .32 : .45 + progress * .55);
-  ctx.shadowColor = color;
-  ctx.shadowBlur = 18;
-  const gradient = ctx.createRadialGradient(-radius * .25, -radius * .3, 2, 0, 0, radius);
-  gradient.addColorStop(0, '#fff3c9');
-  gradient.addColorStop(.4, '#68552a');
-  gradient.addColorStop(1, '#1b202b');
-  ctx.fillStyle = gradient;
+  if (!coarsePointerQuery?.matches && bugs.length < 24) { ctx.shadowColor = color; ctx.shadowBlur = 18; }
+  ctx.fillStyle = '#392f1b';
   ctx.strokeStyle = bright;
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -1682,8 +1733,7 @@ function drawCursor(cursor, cursorColor, cursorGlow, alpha = .9) {
     ctx.globalAlpha = rush * .42;
     ctx.strokeStyle = cursorColor;
     ctx.lineWidth = 2;
-    ctx.shadowColor = cursorGlow;
-    ctx.shadowBlur = 12;
+    if (!coarsePointerQuery?.matches) { ctx.shadowColor = cursorGlow; ctx.shadowBlur = 12; }
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x - cursor.vx * .022, y - cursor.vy * .022);
@@ -1695,7 +1745,7 @@ function drawCursor(cursor, cursorColor, cursorGlow, alpha = .9) {
   ctx.globalAlpha = alpha;
   ctx.strokeStyle = cursorColor;
   ctx.fillStyle = cursorColor;
-  ctx.shadowColor = cursorGlow; ctx.shadowBlur = 13;
+  if (!coarsePointerQuery?.matches) { ctx.shadowColor = cursorGlow; ctx.shadowBlur = 13; }
   ctx.beginPath(); ctx.arc(0, 0, 8 + cursor.tap * 42, 0, Math.PI * 2); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-5, -15); ctx.lineTo(1, 3); ctx.lineTo(5, -3); ctx.lineTo(10, 7); ctx.lineTo(13, 5); ctx.lineTo(8, -5); ctx.lineTo(16, -5); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = '#15232c'; ctx.lineWidth = 1; ctx.stroke();
@@ -1705,39 +1755,55 @@ function drawCursor(cursor, cursorColor, cursorGlow, alpha = .9) {
 function drawPointer() {
   if (phase !== 'playing') return;
   if (isDuelMode()) {
-    drawCursor(pointer, '#8eeaff', '#00aeef', .92);
+    if (!coarsePointerQuery?.matches) drawCursor(pointer, '#8eeaff', '#00aeef', .92);
     drawCursor(duelAiPointer, '#ff9cab', '#ff2e4d', .88);
-    return;
+  } else if (role === 'defender' || !coarsePointerQuery?.matches) {
+    drawCursor(pointer, '#b9f1ff', '#00aeef', role === 'attacker' ? .75 : .9);
   }
-  drawCursor(pointer, '#b9f1ff', '#00aeef', role === 'attacker' ? .75 : .9);
+  if (tapRipple.life <= 0) return;
+  const progress = 1 - tapRipple.life / tapRipple.maxLife;
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, tapRipple.life / tapRipple.maxLife) * .75;
+  ctx.strokeStyle = '#b9f1ff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(tapRipple.x, isDuelMode() ? viewY(tapRipple.y) : tapRipple.y, 7 + progress * 24, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function render(time) {
   if (!canvasWidth || !canvasHeight) resizeCanvas();
+  const duelMode = isDuelMode();
+  const enableGlow = !coarsePointerQuery?.matches && bugs.length < 24 && particles.length < 100;
   ctx.save();
   if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
   drawBackground(time);
   if (isDuelMode()) drawDuelArena(time);
   else drawSafetyLine(time);
   for (const ring of rings) {
-    ctx.save(); ctx.globalAlpha = ring.life / .42; ctx.strokeStyle = ring.color; ctx.shadowColor = ring.color; ctx.shadowBlur = 12; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(ring.x, isDuelMode() ? viewY(ring.y) : ring.y, ring.radius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = ring.life / .42; ctx.strokeStyle = ring.color; ctx.lineWidth = 2;
+    if (enableGlow) { ctx.shadowColor = ring.color; ctx.shadowBlur = 12; }
+    ctx.beginPath(); ctx.arc(ring.x, duelMode ? viewY(ring.y) : ring.y, ring.radius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
   }
-  for (const bug of bugs) drawBug(isDuelMode() ? { ...bug, y: viewY(bug.y) } : bug, time);
-  for (const orb of buffOrbs) drawBuffOrb(isDuelMode() ? { ...orb, y: viewY(orb.y) } : orb);
+  for (const bug of bugs) drawBug(bug, time, duelMode ? viewY(bug.y) : bug.y);
+  for (const orb of buffOrbs) drawBuffOrb(orb, duelMode ? viewY(orb.y) : orb.y);
   for (const particle of particles) {
-    ctx.save(); ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife); ctx.fillStyle = particle.color; ctx.shadowColor = particle.color; ctx.shadowBlur = 8;
-    ctx.beginPath(); ctx.arc(particle.x, isDuelMode() ? viewY(particle.y) : particle.y, particle.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife); ctx.fillStyle = particle.color;
+    if (enableGlow) { ctx.shadowColor = particle.color; ctx.shadowBlur = 8; }
+    ctx.beginPath(); ctx.arc(particle.x, duelMode ? viewY(particle.y) : particle.y, particle.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
   }
   for (const floater of floaters) {
-    ctx.save(); ctx.globalAlpha = Math.max(0, floater.life / floater.maxLife); ctx.fillStyle = floater.color; ctx.textAlign = 'center'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.shadowColor = floater.color; ctx.shadowBlur = 8; ctx.fillText(floater.text, floater.x, isDuelMode() ? viewY(floater.y) : floater.y); ctx.restore();
+    ctx.save(); ctx.globalAlpha = Math.max(0, floater.life / floater.maxLife); ctx.fillStyle = floater.color; ctx.textAlign = 'center'; ctx.font = '10px "JetBrains Mono", monospace';
+    if (enableGlow) { ctx.shadowColor = floater.color; ctx.shadowBlur = 8; }
+    ctx.fillText(floater.text, floater.x, duelMode ? viewY(floater.y) : floater.y); ctx.restore();
   }
   drawPointer();
   ctx.restore();
 }
 
 function frame(time) {
-  const dt = Math.min(.035, Math.max(0, (time - lastFrame) / 1000 || 0));
+  const dt = clampFrameDelta((time - lastFrame) / 1000 || 0);
   lastFrame = time;
   updateGame(dt);
   render(time);
@@ -2279,7 +2345,10 @@ function toggleSound() {
   $('#soundIcon').textContent = muted ? '♪̸' : '♫';
   $('#muteToggle').setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
   if (muted) stopSiren();
-  if (!muted) sound('tap');
+  if (!muted) {
+    sound('tap');
+    syncSiren();
+  }
 }
 $('#muteToggle').addEventListener('click', toggleSound);
 
@@ -2297,21 +2366,36 @@ for (const dialog of [tutorialDialog, ranksDialog, partyDialog]) dialog.addEvent
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 });
 canvas.addEventListener('pointermove', event => {
+  if (event.pointerType === 'touch' || coarsePointerQuery?.matches) {
+    if (role === 'attacker' || isDuelMode()) pointer.visible = false;
+    return;
+  }
   const rect = canvas.getBoundingClientRect();
-  pointer.x = event.clientX - rect.left;
-  pointer.y = event.clientY - rect.top;
+  const point = canvasPointFromClient(event.clientX, event.clientY, rect, canvasWidth, canvasHeight);
+  pointer.x = point.x;
+  pointer.y = point.y;
   pointer.visible = phase === 'playing' && role === 'attacker';
 });
-canvas.addEventListener('pointerleave', () => { if (role === 'attacker') pointer.visible = false; });
+canvas.addEventListener('pointerleave', () => { if (role === 'attacker' || isDuelMode()) pointer.visible = false; });
 canvas.addEventListener('pointerdown', event => {
   event.preventDefault();
+  const isTouch = event.pointerType === 'touch' || Boolean(coarsePointerQuery?.matches);
+  if (isTouch && (role === 'attacker' || isDuelMode())) pointer.visible = false;
   const rect = canvas.getBoundingClientRect();
-  handleArenaTap(event.clientX - rect.left, event.clientY - rect.top);
+  const point = canvasPointFromClient(event.clientX, event.clientY, rect, canvasWidth, canvasHeight);
+  handleArenaTap(point.x, point.y, isTouch);
 }, { passive: false });
 window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', resizeCanvas);
+if ('ResizeObserver' in window) {
+  canvasResizeObserver = new ResizeObserver(resizeCanvas);
+  canvasResizeObserver.observe(canvas);
+}
 window.addEventListener('pagehide', stopSiren);
+window.addEventListener('pageshow', syncSiren);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopSiren();
+  else syncSiren();
 });
 window.addEventListener('beforeunload', () => {
   stopSiren();
