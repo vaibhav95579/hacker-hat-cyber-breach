@@ -6,6 +6,22 @@ export function reconcilePartyPosition(current, target, amount) {
   return current + (target - current) * progress;
 }
 
+export function partyDuelActionResult(result, actionId, bugId, bug, duel) {
+  const response = {
+    type: 'duel-action-result',
+    actionId,
+    accepted: Boolean(result?.accepted),
+    kind: result?.kind ?? 'not-playing',
+    bugId: bugId ?? null,
+    bugPresent: Boolean(bug),
+    bug: bug ?? null
+  };
+  if (duel?.buffs?.blue && duel?.buffs?.red) {
+    response.buffs = { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } };
+  }
+  return response;
+}
+
 export function partyPeerOptions() {
   return {
     host: '0.peerjs.com',

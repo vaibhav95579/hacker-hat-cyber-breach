@@ -23,6 +23,7 @@ import {
   normalizePartyCode,
   PARTY_CONNECT_TIMEOUT_MS,
   PARTY_SNAPSHOT_INTERVAL_MS,
+  partyDuelActionResult,
   partyPeerConnectOptions,
   partyPeerId,
   partyPeerOptions,
@@ -1801,16 +1802,14 @@ function receiveParty(message, transport = 'broadcast') {
   } else if (message.type === 'leave' && room.peer === message.sender) {
     showPartyDisconnected();
   } else if (message.type === 'duel-action' && room.isHost && room.peer === message.sender && isDuelMode()) {
-    const result = applyDuelAction('red', message.x * canvasWidth, message.y * canvasHeight, message.actionId, {
-      bugId: message.bugId, orbId: message.orbId
-    });
+    const result = duel && phase === 'playing'
+      ? applyDuelAction('red', message.x * canvasWidth, message.y * canvasHeight, message.actionId, {
+        bugId: message.bugId, orbId: message.orbId
+      })
+      : { accepted: false, kind: 'not-playing' };
     const bugId = result.bugId || message.bugId || null;
     const bug = bugId ? bugs.find(item => item.id === bugId) : null;
-    sendParty({
-      type: 'duel-action-result', actionId: message.actionId, accepted: result.accepted,
-      kind: result.kind, bugId, bugPresent: !!bug, bug: bug ? serializeDuelBug(bug) : null,
-      buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }
-    });
+    sendParty(partyDuelActionResult(result, message.actionId, bugId, bug ? serializeDuelBug(bug) : null, duel));
   } else if (message.type === 'duel-action-result' && !room.isHost && room.peer === message.sender && isDuelMode()) {
     handleDuelActionResult(message);
   } else if (['duel-bug-spawn', 'duel-bug-update', 'duel-bug-hit', 'duel-buff-orb-spawn', 'duel-buff-claimed', 'duel-score', 'duel-clock'].includes(message.type) && !room.isHost && room.peer === message.sender && isDuelMode()) {

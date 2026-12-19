@@ -4,6 +4,7 @@ import {
   formatPartyPeerError,
   mirrorPartyY,
   normalizePartyCode,
+  partyDuelActionResult,
   PARTY_CONNECT_TIMEOUT_MS,
   PARTY_SNAPSHOT_INTERVAL_MS,
   partyPeerConnectOptions,
@@ -45,6 +46,18 @@ test('party position reconciliation blends corrections instead of snapping', () 
   assert.equal(reconcilePartyPosition(100, 120, .25), 105);
   assert.equal(reconcilePartyPosition(100, 120, 1), 120);
   assert.equal(reconcilePartyPosition(100, 120, 0), 100);
+});
+
+test('party rejects actions safely before duel state is initialized', () => {
+  assert.deepEqual(partyDuelActionResult({ accepted: false, kind: 'not-playing' }, 'a1', null, null, null), {
+    type: 'duel-action-result',
+    actionId: 'a1',
+    accepted: false,
+    kind: 'not-playing',
+    bugId: null,
+    bugPresent: false,
+    bug: null
+  });
 });
 
 test('PeerJS diagnostics preserve the exact error type and message', () => {
