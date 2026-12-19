@@ -5,6 +5,12 @@ import {
   formatPartyPeerError,
   mirrorPartyY,
   normalizePartyCode,
+  partyMotionDelta,
+  partyMotionPosition,
+  partyPeerMotionConnectOptions,
+  partyPeerMotionDataChannelOptions,
+  PARTY_MOTION_CHANNEL_LABEL,
+  PARTY_MOTION_SCALE,
   partyDuelActionResult,
   PARTY_CONNECT_TIMEOUT_MS,
   PARTY_SNAPSHOT_INTERVAL_MS,
@@ -39,6 +45,15 @@ test('PeerJS uses secure signaling, Metered STUN/TURN relays, and JSON data conn
     }
   });
   assert.deepEqual(partyPeerConnectOptions(), { reliable: true, serialization: 'json' });
+  assert.deepEqual(partyPeerMotionConnectOptions(), {
+    label: PARTY_MOTION_CHANNEL_LABEL,
+    reliable: false,
+    serialization: 'json'
+  });
+  assert.deepEqual(partyPeerMotionDataChannelOptions({ ordered: false }), {
+    ordered: false,
+    maxRetransmits: 0
+  });
   assert.equal(PARTY_CONNECT_TIMEOUT_MS, 15000);
   assert.equal(PARTY_SNAPSHOT_INTERVAL_MS, 90);
 });
@@ -47,6 +62,26 @@ test('party position reconciliation blends corrections instead of snapping', () 
   assert.equal(reconcilePartyPosition(100, 120, .25), 105);
   assert.equal(reconcilePartyPosition(100, 120, 1), 120);
   assert.equal(reconcilePartyPosition(100, 120, 0), 100);
+});
+
+test('Joiner position reconciliation ignores small backward jitter', () => {
+  assert.equal(reconcilePartyPosition(500, 503, .35, -1, 4), 500);
+  assert.ok(reconcilePartyPosition(500, 520, .35, -1, 4) < 503);
+  assert.equal(reconcilePartyPosition(500, 480, .35, -1, 4), 493);
+});
+
+test('motion updates contain only changed quantized coordinates', () => {
+  const previous = new Map();
+  const initial = partyMotionDelta([{ id: 'b1', x: 50, y: 25 }, { id: 'b2', x: 75, y: 80 }], 100, 100, previous);
+  assert.deepEqual(initial, [['b1', PARTY_MOTION_SCALE / 2, PARTY_MOTION_SCALE / 4], ['b2', 3072, 3277]]);
+  assert.deepEqual(partyMotionDelta([{ id: 'b1', x: 50, y: 25 }, { id: 'b2', x: 75, y: 80 }], 100, 100, previous), []);
+  const delta = partyMotionDelta([{ id: 'b1', x: 51, y: 25 }], 100, 100, previous);
+  assert.deepEqual(delta, [['b1', 2089, 1024]]);
+  assert.equal(previous.has('b2'), false);
+  const decoded = partyMotionPosition(delta[0], 100, 100);
+  assert.equal(decoded.id, 'b1');
+  assert.ok(Math.abs(decoded.x - 51) <= 100 / PARTY_MOTION_SCALE);
+  assert.equal(decoded.y, 25);
 });
 
 test('party rejects actions safely before duel state is initialized', () => {

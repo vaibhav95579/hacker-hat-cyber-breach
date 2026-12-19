@@ -21,11 +21,16 @@ import {
   formatPartyConnectionDiagnostics,
   mirrorPartyY,
   normalizePartyCode,
+  partyMotionDelta,
+  partyMotionPosition,
   PARTY_CONNECT_TIMEOUT_MS,
+  PARTY_MOTION_CHANNEL_LABEL,
   PARTY_SNAPSHOT_INTERVAL_MS,
   partyDuelActionResult,
   partyPeerConnectOptions,
   partyPeerId,
+  partyPeerMotionConnectOptions,
+  partyPeerMotionDataChannelOptions,
   partyPeerOptions,
   reconcilePartyPosition
 } from './party-rules.js';
@@ -80,7 +85,10 @@ let duelSide = 'blue';
 let duelDuration = 60;
 let duel = null;
 let duelParty = false;
-let duelStateTimer = 0;
+let duelMotionTimer = 0;
+let duelMotionSequence = 0;
+let lastDuelMotionSequence = 0;
+const duelMotionPositions = new Map();
 let duelClockTimer = 0;
 let duelAiTimer = 0;
 let duelAiTapTimer = 0;
@@ -118,7 +126,9 @@ let canvasHeight = 0;
 let room = {
   code: '', channel: null, role: 'attacker', matchMode: 'duel', duelDuration: 60,
   connected: false, isHost: false, id: '', peer: '', peerReady: false, rttMs: 100, helloTimer: null,
-  peerClient: null, connection: null, transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null,
+  peerClient: null, connection: null, motionConnection: null, motionConnecting: false,
+  transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null, pingTimer: null,
+  pingSequence: 0, pendingPings: new Map(),
   peerStates: { ice: 'n/a', connection: 'n/a', data: 'n/a' }
 };
 let aiLane = 0;
@@ -398,7 +408,8 @@ function startGame(selectedMode, isParty = false, remoteStart = false) {
   aiBurstRemaining = 0;
   aiBurstTimer = 0;
   partyStateTimer = 0;
-  duelStateTimer = 0;
+  duelMotionTimer = 0;
+  duelMotionPositions.clear();
   duelClockTimer = 0;
   duelActionSequence = 0;
   pendingDuelActions.clear();
@@ -662,22 +673,19 @@ function serializeDuelOrb(orb) {
   };
 }
 
+function serializeDuelBuffs() {
+  return { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } };
+}
+
 function broadcastDuelEvent(message) {
   if (duelParty && room.isHost) sendParty(message);
 }
 
-function broadcastDuelState() {
+function broadcastDuelMotion() {
   if (!duelParty || !room.isHost || !duel) return;
-  sendParty({
-    type: 'duel-state',
-    bugs: bugs.map(serializeDuelBug),
-    orbs: buffOrbs.map(serializeDuelOrb),
-    duel: { ...duel, buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } } },
-    safety: { ...duelSafety },
-    flash: { ...duelBreachFlash },
-    midlineFlash: duelMidlineFlash
-  });
-  duelStateTimer = PARTY_SNAPSHOT_INTERVAL_MS / 1000;
+  const positions = partyMotionDelta(bugs, canvasWidth, canvasHeight, duelMotionPositions);
+  if (positions.length) sendParty({ type: 'duel-motion', sequence: ++duelMotionSequence, positions });
+  duelMotionTimer = PARTY_SNAPSHOT_INTERVAL_MS / 1000;
 }
 
 function upgradeDuelBug(bug, team, actionId = null) {
@@ -806,7 +814,7 @@ function handleDuelActionResult(message) {
   pendingDuelActions.delete(message.actionId);
   if (Number.isFinite(pending.sentAt)) {
     const sample = Math.max(0, performance.now() - pending.sentAt);
-    room.rttMs = room.rttMs * .7 + sample * .3;
+    recordPartyRtt(sample);
   }
   if (!message.accepted) {
     if (pending.kind === 'spawn') bugs = bugs.filter(bug => bug.id !== pending.bugId);
@@ -1119,6 +1127,23 @@ function hasPendingBugAction(bugId) {
   return false;
 }
 
+function reconcileDuelBugPosition(bug, x, y, isNew = false) {
+  const latency = Math.min(.18, Math.max(.02, room.rttMs / 2000));
+  const enemy = bug.team === 'blue' ? 'red' : 'blue';
+  const empScale = duel.buffs[enemy].emp > 0 ? .4 : 1;
+  const turboScale = duel.buffs[bug.team].turbo > 0 ? 1.25 : 1;
+  const direction = bug.team === 'blue' ? -1 : 1;
+  const targetX = x + bug.vx * latency;
+  const targetY = y + direction * bug.speed * empScale * turboScale * latency;
+  if (isNew) {
+    bug.x = targetX;
+    bug.y = targetY;
+  } else {
+    bug.x = reconcilePartyPosition(bug.x, targetX, .35, 0, 1.5);
+    bug.y = reconcilePartyPosition(bug.y, targetY, .35, direction, Math.max(3, bug.speed * latency * .2));
+  }
+}
+
 function applyDuelBugRecord(snapshot, smooth = true) {
   if (!snapshot || !duel) return null;
   let bug = bugs.find(item => item.id === snapshot.id);
@@ -1127,76 +1152,30 @@ function applyDuelBugRecord(snapshot, smooth = true) {
   const y = snapshot.y * canvasHeight;
   if (isNew) bug = createDuelBug(snapshot.team, x, y, snapshot.hp, snapshot.id);
   if (!bug) return null;
-  if (smooth) {
-    const latency = Math.min(.18, Math.max(.02, room.rttMs / 2000));
-    const enemy = snapshot.team === 'blue' ? 'red' : 'blue';
-    const empScale = duel.buffs[enemy].emp > 0 ? .4 : 1;
-    const turboScale = duel.buffs[snapshot.team].turbo > 0 ? 1.25 : 1;
-    const direction = snapshot.team === 'blue' ? -1 : 1;
-    const targetX = x + snapshot.vx * latency;
-    const targetY = y + direction * snapshot.speed * empScale * turboScale * latency;
-    if (isNew) {
-      bug.x = targetX;
-      bug.y = targetY;
-    } else {
-      bug.x = reconcilePartyPosition(bug.x, targetX, .35);
-      bug.y = reconcilePartyPosition(bug.y, targetY, .35);
-    }
-  } else {
-    bug.x = x;
-    bug.y = y;
-  }
   bug.team = snapshot.team;
-  if (!hasPendingBugAction(snapshot.id) || isNew) bug.hp = snapshot.hp;
-  bug.r = bugRadius(bug.hp);
   bug.speed = snapshot.speed;
   bug.baseSpeed = snapshot.baseSpeed ?? bug.baseSpeed;
   bug.upgrades = snapshot.upgrades;
   bug.vx = snapshot.vx;
+  if (smooth) reconcileDuelBugPosition(bug, x, y, isNew);
+  else {
+    bug.x = x;
+    bug.y = y;
+  }
+  if (!hasPendingBugAction(snapshot.id) || isNew) bug.hp = snapshot.hp;
+  bug.r = bugRadius(bug.hp);
   return bug;
 }
 
-function applyDuelSnapshot(message) {
-  if (!duel || !Array.isArray(message.bugs)) return;
-  const previousBlueScore = duel.scoreBlue;
-  const previousRedScore = duel.scoreRed;
-  const liveIds = new Set(message.bugs.map(snapshot => snapshot.id));
-  for (const snapshot of message.bugs) applyDuelBugRecord(snapshot);
-  bugs = bugs.filter(bug => liveIds.has(bug.id) || hasPendingBugAction(bug.id));
-  const orbSnapshots = Array.isArray(message.orbs) ? message.orbs : [];
-  const liveOrbIds = new Set(orbSnapshots.map(snapshot => snapshot.id));
-  for (const snapshot of orbSnapshots) {
-    let orb = buffOrbs.find(item => item.id === snapshot.id);
-    if (!orb) orb = { ...snapshot, claimPending: false };
-    Object.assign(orb, snapshot, {
-      x: snapshot.x * canvasWidth, y: snapshot.y * canvasHeight, radius: 22,
-      claimPending: orb.claimPending || false, pulse: orb.pulse || 0
-    });
-    if (!buffOrbs.includes(orb)) buffOrbs.push(orb);
+function applyDuelMotion(message) {
+  if (!duel || !Array.isArray(message.positions) || !Number.isFinite(message.sequence)) return;
+  if (message.sequence <= lastDuelMotionSequence) return;
+  lastDuelMotionSequence = message.sequence;
+  for (const position of message.positions) {
+    const snapshot = partyMotionPosition(position, canvasWidth, canvasHeight);
+    const bug = snapshot && bugs.find(item => item.id === snapshot.id);
+    if (bug) reconcileDuelBugPosition(bug, snapshot.x, snapshot.y);
   }
-  buffOrbs = buffOrbs.filter(orb => liveOrbIds.has(orb.id) || orb.claimPending);
-  duel.remaining = message.duel.remaining;
-  duel.overtime = message.duel.overtime;
-  duel.overtimeRemaining = message.duel.overtimeRemaining;
-  duel.scoreBlue = message.duel.scoreBlue;
-  duel.scoreRed = message.duel.scoreRed;
-  duel.buffs = {
-    blue: { ...message.duel.buffs.blue }, red: { ...message.duel.buffs.red }
-  };
-  if (duel.scoreBlue > previousBlueScore || duel.scoreRed > previousRedScore) {
-    const team = duel.scoreBlue > previousBlueScore ? 'blue' : 'red';
-    duelBreachFlash = { team, life: .32 };
-    addFloater(canvasWidth / 2, team === 'blue' ? 45 : canvasHeight - 45, '+1 BREACH POINT', team === 'blue' ? '#65e2ff' : '#ff8093');
-    sound('alarm');
-  }
-  if (message.flash?.life > duelBreachFlash.life) duelBreachFlash = { ...message.flash };
-  duelMidlineFlash = message.midlineFlash || 0;
-  duelSafety = message.safety || { blue: false, red: false };
-  arena.classList.toggle('duel-blue-danger', duelSafety.blue);
-  arena.classList.toggle('duel-red-danger', duelSafety.red);
-  if (duelSafety.blue || duelSafety.red) startSiren(); else stopSiren();
-  renderDuelHud();
-  updateHud();
 }
 
 function applyDuelEvent(message) {
@@ -1259,6 +1238,7 @@ function applyDuelEvent(message) {
     duel.overtimeRemaining = message.overtimeRemaining;
     duel.scoreBlue = message.scoreBlue;
     duel.scoreRed = message.scoreRed;
+    if (message.buffs) duel.buffs = { blue: { ...message.buffs.blue }, red: { ...message.buffs.red } };
   }
   renderDuelHud();
   updateHud();
@@ -1283,7 +1263,7 @@ function updateDuelGame(dt) {
         addFloater(canvasWidth / 2, canvasHeight / 2, 'SUDDEN DEATH // 10 SECONDS', '#ffe4a0');
         broadcastDuelEvent({
           type: 'duel-clock', remaining: duel.remaining, overtime: true,
-          overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed
+          overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed, buffs: serializeDuelBuffs()
         });
       } else {
         finishDuel(result, 'timeout');
@@ -1328,13 +1308,14 @@ function updateDuelGame(dt) {
   duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
   renderDuelHud();
   if (duelParty && room.isHost) {
-    duelStateTimer -= dt;
-    if (duelStateTimer <= 0) broadcastDuelState();
+    duelMotionTimer -= dt;
+    if (duelMotionTimer <= 0) broadcastDuelMotion();
     duelClockTimer -= dt;
     if (duelClockTimer <= 0) {
       sendParty({
         type: 'duel-clock', remaining: duel.remaining, overtime: duel.overtime,
-        overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed
+        overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed,
+        buffs: serializeDuelBuffs()
       });
       duelClockTimer = 1;
     }
@@ -1728,11 +1709,23 @@ function frame(time) {
 
 function sendParty(message) {
   const packet = { ...message, sender: room.id };
-  if (room.transport === 'peer' && room.connection?.open) {
-    try { room.connection.send(packet); return; } catch { room.transport = 'broadcast'; }
+  const isMotion = ['duel-motion', 'party-ping', 'party-pong'].includes(message.type);
+  const connection = isMotion ? room.motionConnection : room.connection;
+  if (room.transport === 'peer' && connection?.open) {
+    try { connection.send(packet); return; }
+    catch {
+      if (isMotion) room.motionConnection = null;
+      else room.transport = 'broadcast';
+    }
+  }
+  if (isMotion && room.transport === 'peer' && room.connection?.open) {
+    try { room.connection.send(packet); return; } catch { /* Use BroadcastChannel if the peer link is also unavailable. */ }
   }
   if (room.channel) {
     try { room.channel.postMessage(packet); return; } catch { /* The local fallback may have closed. */ }
+  }
+  if (isMotion && room.connection?.open) {
+    try { room.connection.send(packet); return; } catch { /* Use the reliable link only if the motion link is unavailable. */ }
   }
   if (room.connection?.open) {
     try { room.connection.send(packet); } catch { /* The rival may have disconnected. */ }
@@ -1746,6 +1739,8 @@ function showPartyDisconnected() {
     return;
   }
   room.connected = false;
+  clearInterval(room.pingTimer);
+  room.pingTimer = null;
   phase = 'ended';
   stopSiren();
   $('#roundEyebrow').textContent = 'PARTY LINK LOST';
@@ -1757,6 +1752,30 @@ function showPartyDisconnected() {
   $('#homeButton').textContent = 'RETURN TO MENU';
   roundCard.className = 'round-card alert';
   roundOverlay.classList.remove('hidden');
+}
+
+function recordPartyRtt(sample, log = false) {
+  if (!Number.isFinite(sample) || sample < 0) return;
+  room.rttMs = room.rttMs * .7 + sample * .3;
+  const ping = Math.round(room.rttMs);
+  $('#partyPingValue').textContent = String(ping);
+  if (log) console.debug(`[Party] round-trip ping: ${ping} ms`);
+}
+
+function sendPartyPing() {
+  if (!room.connected || !room.peer) return;
+  const now = performance.now();
+  for (const [id, sentAt] of room.pendingPings) if (now - sentAt > 10000) room.pendingPings.delete(id);
+  const pingId = `${room.id}-${++room.pingSequence}`;
+  room.pendingPings.set(pingId, now);
+  sendParty({ type: 'party-ping', pingId });
+}
+
+function startPartyPing() {
+  clearInterval(room.pingTimer);
+  room.pendingPings.clear();
+  sendPartyPing();
+  room.pingTimer = setInterval(sendPartyPing, 2000);
 }
 
 function receiveParty(message, transport = 'broadcast') {
@@ -1780,6 +1799,7 @@ function receiveParty(message, transport = 'broadcast') {
     $('#partyStart').classList.remove('hidden');
     $('#partyAiStart').classList.add('hidden');
     sendParty({ type: 'welcome', duelDuration: room.duelDuration, difficulty });
+    startPartyPing();
   } else if (message.type === 'welcome' && !room.isHost) {
     room.connected = true;
     room.peerError = null;
@@ -1795,6 +1815,15 @@ function receiveParty(message, transport = 'broadcast') {
     $('#joinStatus').textContent = 'Connected as Red. Waiting for the host to start Duel Blitz.';
     $('#joinStatus').style.color = '#53dca8';
     toast('Party link established');
+    startPartyPing();
+  } else if (message.type === 'party-ping' && room.peer === message.sender) {
+    sendParty({ type: 'party-pong', pingId: message.pingId });
+  } else if (message.type === 'party-pong' && room.peer === message.sender) {
+    const sentAt = room.pendingPings.get(message.pingId);
+    if (Number.isFinite(sentAt)) {
+      room.pendingPings.delete(message.pingId);
+      recordPartyRtt(performance.now() - sentAt, true);
+    }
   } else if (message.type === 'start' && !room.isHost && room.peer === message.sender) {
     if (DIFFICULTY_PROFILES[message.difficulty]) setDifficulty(message.difficulty);
     room.matchMode = 'duel';
@@ -1815,8 +1844,8 @@ function receiveParty(message, transport = 'broadcast') {
     handleDuelActionResult(message);
   } else if (['duel-bug-spawn', 'duel-bug-update', 'duel-bug-hit', 'duel-buff-orb-spawn', 'duel-buff-claimed', 'duel-score', 'duel-clock'].includes(message.type) && !room.isHost && room.peer === message.sender && isDuelMode()) {
     applyDuelEvent(message);
-  } else if (message.type === 'duel-state' && !room.isHost && room.peer === message.sender && isDuelMode()) {
-    applyDuelSnapshot(message);
+  } else if (message.type === 'duel-motion' && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    applyDuelMotion(message);
   } else if (message.type === 'duel-result' && !room.isHost && room.peer === message.sender && isDuelMode()) {
     finishDuel(message.winner, message.reason, false, { scoreBlue: message.scoreBlue, scoreRed: message.scoreRed });
   } else if (message.type === 'duel-restart-request' && room.isHost && room.peer === message.sender && isDuelMode() && phase === 'ended') {
@@ -1830,6 +1859,10 @@ function clearJoinConnectTimeout() {
 }
 
 function attachPartyConnection(connection) {
+  if (connection.label === PARTY_MOTION_CHANNEL_LABEL) {
+    attachPartyMotionConnection(connection);
+    return;
+  }
   if (room.isHost && room.connection && room.connection !== connection) {
     connection.close();
     return;
@@ -1854,6 +1887,7 @@ function attachPartyConnection(connection) {
     } else {
       clearJoinConnectTimeout();
       sendParty({ type: 'hello' });
+      connectPartyMotion();
     }
   });
   connection.on('data', message => receiveParty(message, 'peer'));
@@ -1861,6 +1895,8 @@ function attachPartyConnection(connection) {
     if (room.connection !== connection) return;
     partyConnectionStates(connection);
     room.connection = null;
+    if (room.motionConnection) room.motionConnection.close();
+    room.motionConnection = null;
     if (room.connected) showPartyDisconnected();
   });
   connection.on('error', error => {
@@ -1870,6 +1906,31 @@ function attachPartyConnection(connection) {
     status.style.color = '#ff8797';
     if (room.connection === connection && !room.connected) room.connection = null;
   });
+}
+
+function attachPartyMotionConnection(connection) {
+  if (room.motionConnection && room.motionConnection !== connection) {
+    connection.close();
+    return;
+  }
+  room.motionConnection = connection;
+  room.motionConnecting = true;
+  connection.on('open', () => {
+    if (room.motionConnection !== connection) return;
+    room.motionConnecting = false;
+  });
+  connection.on('data', message => receiveParty(message, 'peer'));
+  connection.on('close', () => {
+    if (room.motionConnection !== connection) return;
+    room.motionConnection = null;
+    room.motionConnecting = false;
+  });
+  connection.on('error', error => {
+    logPartyPeerError(error, 'PeerJS motion connection error');
+    if (room.motionConnection === connection) room.motionConnection = null;
+    room.motionConnecting = false;
+  });
+  if (connection.open) room.motionConnecting = false;
 }
 
 function openBroadcastChannel() {
@@ -1889,6 +1950,36 @@ function connectToHostPeer() {
     const diagnostic = logPartyPeerError(error, 'PeerJS connect initialization error');
     $('#joinStatus').textContent = `${formatPartyConnectionDiagnostics(diagnostic, partyConnectionStates())} · Checking for a same-device fallback...`;
     $('#joinStatus').style.color = '#ff8797';
+  }
+}
+
+function connectPartyMotion() {
+  if (room.isHost || !room.peerClient || !room.peerReady || !room.connection?.open || room.motionConnection || room.motionConnecting) return;
+  room.motionConnecting = true;
+  try {
+    const peerPrototype = window.RTCPeerConnection?.prototype;
+    const createDataChannel = peerPrototype?.createDataChannel;
+    let connection;
+    if (peerPrototype && createDataChannel) {
+      // PeerJS's reliable:false only disables ordering; set zero retransmits for ephemeral motion and ping data.
+      peerPrototype.createDataChannel = function (label, options) {
+        const channelOptions = label === PARTY_MOTION_CHANNEL_LABEL
+          ? partyPeerMotionDataChannelOptions(options)
+          : options;
+        return createDataChannel.call(this, label, channelOptions);
+      };
+      try {
+        connection = room.peerClient.connect(partyPeerId(room.code), partyPeerMotionConnectOptions());
+      } finally {
+        peerPrototype.createDataChannel = createDataChannel;
+      }
+    } else {
+      connection = room.peerClient.connect(partyPeerId(room.code), partyPeerMotionConnectOptions());
+    }
+    attachPartyMotionConnection(connection);
+  } catch (error) {
+    room.motionConnecting = false;
+    console.warn('[Party] Could not initialize the motion channel; using the reliable connection for movement.', error);
   }
 }
 
@@ -1970,18 +2061,26 @@ function closePartyChannel(notify = false) {
   room.connected = false;
   clearInterval(room.helloTimer);
   clearInterval(room.peerRetryTimer);
+  clearInterval(room.pingTimer);
   clearTimeout(room.connectTimeout);
   if (room.channel) room.channel.close();
+  if (room.motionConnection) room.motionConnection.close();
   if (room.connection) room.connection.close();
   if (room.peerClient) room.peerClient.destroy();
   room.channel = null;
   room.connection = null;
+  room.motionConnection = null;
+  room.motionConnecting = false;
   room.peerClient = null;
   room.isHost = false;
   room.peerReady = false;
   room.peer = '';
   room.id = '';
   room.transport = 'broadcast';
+  room.pingTimer = null;
+  room.pendingPings.clear();
+  room.rttMs = 100;
+  $('#partyPingValue').textContent = '--';
   room.code = '';
   room.peerError = null;
   room.peerStates = { ice: 'n/a', connection: 'n/a', data: 'n/a' };
