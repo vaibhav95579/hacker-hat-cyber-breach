@@ -20,7 +20,7 @@ test('party codes map to deterministic, normalized PeerJS host ids', () => {
   assert.throws(() => partyPeerId('bad-code'), RangeError);
 });
 
-test('PeerJS uses secure signaling, public STUN/TURN relays, and JSON data connections', () => {
+test('PeerJS uses secure signaling, Metered STUN/TURN relays, and JSON data connections', () => {
   const options = partyPeerOptions();
   assert.deepEqual(options, {
     host: '0.peerjs.com',
@@ -30,11 +30,11 @@ test('PeerJS uses secure signaling, public STUN/TURN relays, and JSON data conne
     debug: 2,
     config: {
       iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:openrelay.metered.ca:80' },
-        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        { urls: 'turn:global.relay.metered.ca:80', username: 'bf9291151e9336c68b9ec442', credential: 'iBYsukmWHdt2f35Q' },
+        { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'bf9291151e9336c68b9ec442', credential: 'iBYsukmWHdt2f35Q' },
+        { urls: 'turn:global.relay.metered.ca:443', username: 'bf9291151e9336c68b9ec442', credential: 'iBYsukmWHdt2f35Q' },
+        { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'bf9291151e9336c68b9ec442', credential: 'iBYsukmWHdt2f35Q' }
       ]
     }
   });
