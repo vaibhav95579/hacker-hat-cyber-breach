@@ -45,6 +45,7 @@ const menuOverlay = $('#menuOverlay');
 const roundOverlay = $('#roundOverlay');
 const roundCard = $('#roundCard');
 const ranksDialog = $('#ranksDialog');
+const tutorialDialog = $('#tutorialDialog');
 const partyDialog = $('#partyDialog');
 const rankDrawer = $('#rankDrawer');
 const rankDrawerBackdrop = $('#rankDrawerBackdrop');
@@ -239,8 +240,8 @@ function setRankDrawerOpen(open, restoreFocus = false) {
   rankDrawerBackdrop.classList.toggle('is-open', isOpen);
   rankDrawerBackdrop.setAttribute('aria-hidden', String(!isOpen));
   rankDrawerToggle.setAttribute('aria-expanded', String(isOpen));
-  rankDrawerToggle.setAttribute('aria-label', isOpen ? 'Close rank and stats drawer' : 'Open rank and stats drawer');
-  rankDrawerToggle.title = isOpen ? 'Close rank and stats' : 'Open rank and stats';
+  rankDrawerToggle.setAttribute('aria-label', isOpen ? 'Close dashboard' : 'Open dashboard');
+  rankDrawerToggle.title = isOpen ? 'Close dashboard' : 'Open dashboard';
   document.body.classList.toggle('rank-drawer-open', isOpen);
   if (isOpen) $('#rankDrawerClose').focus();
   else if (restoreFocus) rankDrawerToggle.focus();
@@ -2223,9 +2224,7 @@ $('#startDuel').addEventListener('click', () => {
   if (room.code) closePartyChannel(true);
   startGame('duel');
 });
-$('#ranksOpen').addEventListener('click', showRanks);
 $('#rankDetails').addEventListener('click', showRanks);
-$('#menuRanks').addEventListener('click', showRanks);
 rankDrawerToggle.addEventListener('click', () => setRankDrawerOpen(!rankDrawer.classList.contains('is-open')));
 $('#rankDrawerClose').addEventListener('click', () => setRankDrawerOpen(false, true));
 rankDrawerBackdrop.addEventListener('click', () => setRankDrawerOpen(false, true));
@@ -2237,6 +2236,10 @@ document.addEventListener('keydown', event => {
 });
 $('#partyOpen').addEventListener('click', showParty);
 $('#menuPartyOpen').addEventListener('click', showParty);
+$('#helpOpen').addEventListener('click', () => {
+  setRankDrawerOpen(false);
+  if (!tutorialDialog.open) tutorialDialog.showModal();
+});
 $('#createParty').addEventListener('click', createRoom);
 $('#joinParty').addEventListener('click', () => {
   $('#partyChoiceGrid').classList.add('hidden');
@@ -2273,22 +2276,23 @@ $('#homeButton').addEventListener('click', () => {
 function toggleSound() {
   muted = !muted;
   $('#soundLabel').textContent = muted ? 'SOUND OFF' : 'SOUND ON';
-  $('#menuSoundToggle').textContent = muted ? 'SOUND OFF' : 'SOUND ON';
   $('#soundIcon').textContent = muted ? '♪̸' : '♫';
   $('#muteToggle').setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
   if (muted) stopSiren();
   if (!muted) sound('tap');
 }
 $('#muteToggle').addEventListener('click', toggleSound);
-$('#menuSoundToggle').addEventListener('click', toggleSound);
 
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => $(`#${button.dataset.close}`).close()));
+tutorialDialog.addEventListener('close', () => {
+  try { localStorage.setItem('hacker_hat_seen_tutorial', '1'); } catch { /* Tutorial dismissal lasts for this visit. */ }
+});
 partyDialog.addEventListener('close', () => {
   if (duelParty && phase !== 'menu') return;
   closePartyChannel(true);
   resetPartyModalView();
 });
-for (const dialog of [ranksDialog, partyDialog]) dialog.addEventListener('click', event => {
+for (const dialog of [tutorialDialog, ranksDialog, partyDialog]) dialog.addEventListener('click', event => {
   const rect = dialog.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 });
@@ -2319,3 +2323,6 @@ updateProfile();
 updateHud();
 resizeCanvas();
 requestAnimationFrame(frame);
+try {
+  if (localStorage.getItem('hacker_hat_seen_tutorial') !== '1') tutorialDialog.showModal();
+} catch { tutorialDialog.showModal(); }
