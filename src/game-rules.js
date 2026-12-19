@@ -95,6 +95,10 @@ export function rankChangeLabel(previousRank, currentRank) {
   return previousRank === currentRank ? 'CURRENT RANK' : 'NEW RANK';
 }
 
+export function safetyAlertStarted(previousDanger, nextDanger) {
+  return !previousDanger && nextDanger;
+}
+
 export function canSpawnDuelBug(team, y, height) {
   return team === 'blue' ? y > height / 2 : y < height / 2;
 }

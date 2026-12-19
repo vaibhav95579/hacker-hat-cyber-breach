@@ -18,6 +18,7 @@
       <div class="topbar-status"><span class="live-dot"></span> CORE NETWORK <b>ONLINE</b></div>
       <nav class="top-actions" aria-label="Game options">
         <button class="icon-button" id="ranksOpen" type="button" title="Ranks and leaderboard"><span>⌘</span><em>RANKS</em></button>
+        <button class="icon-button" id="rankDrawerToggle" type="button" aria-controls="rankDrawer" aria-expanded="false" aria-label="Open rank and stats drawer" title="Open rank and stats"><span>◧</span><em>RANK / STATS</em></button>
         <button class="icon-button" id="partyOpen" type="button" title="Create or join a Duel Blitz party"><span>◉</span><em>PARTY MODE</em></button>
         <button class="icon-button sound-button" id="muteToggle" type="button" aria-label="Mute sound"><span id="soundIcon">♫</span><em id="soundLabel">SOUND ON</em></button>
       </nav>
@@ -25,22 +26,6 @@
 
     <main id="app">
       <section class="game-layout" aria-label="Cyber Breach game">
-        <aside class="side-panel player-panel">
-          <div class="panel-kicker"><span class="tiny-square"></span> OPERATOR PROFILE</div>
-          <div class="player-rank">
-            <div class="rank-hat-frame" id="hudHat"></div>
-            <div><span class="rank-overline">CURRENT RANK</span><strong id="hudRank">Green Hat</strong><small id="hudTitle">BEGINNER / NOOB</small></div>
-          </div>
-          <div class="rep-line"><span>BREACH REP</span><strong id="repValue">0 <small>REP</small></strong></div>
-          <div class="progress-track"><span id="rankProgress"></span></div>
-          <div class="rank-progress-copy"><span id="rankProgressLabel">0 / 100 REP</span><button id="rankDetails" type="button">VIEW RANKS <b>↗</b></button></div>
-          <div class="panel-divider"></div>
-          <div class="panel-kicker stats-title"><span class="tiny-square blue"></span> SESSION STATS</div>
-          <div class="stat-row"><span>HIGH SCORE</span><strong id="highScore">000000</strong></div>
-          <div class="stat-row"><span>CORE STATUS</span><strong class="safe-status" id="coreStatus"><i></i> SECURE</strong></div>
-          <div class="panel-tip"><span class="tip-icon">⌁</span><span id="modeTip">Spawn behind the mid-line, defend your core, and push bugs through the rival’s defenses.</span></div>
-        </aside>
-
         <section class="arena-column" aria-label="Game arena">
           <div class="arena-topline">
             <div class="arena-name"><span class="terminal-prompt">&gt;_</span><span id="modeLabel">AWAITING DEPLOYMENT</span></div>
@@ -112,6 +97,23 @@
       <footer class="site-footer"><span>HACKER HAT: CYBER BREACH <i>v1.0</i></span><span>BUILT FOR THE BRAVE <b>◆</b></span><span>LOCAL SESSION <i>ENCRYPTED</i></span></footer>
     </main>
   </div>
+
+  <button class="rank-drawer-backdrop" id="rankDrawerBackdrop" type="button" aria-label="Close rank and stats drawer" aria-hidden="true" tabindex="-1"></button>
+  <aside class="rank-drawer side-panel player-panel" id="rankDrawer" aria-label="Operator rank and session stats" aria-hidden="true" inert>
+    <div class="drawer-heading"><div class="panel-kicker"><span class="tiny-square"></span> OPERATOR PROFILE</div><button class="drawer-close" id="rankDrawerClose" type="button" aria-label="Close rank and stats drawer">×</button></div>
+    <div class="player-rank">
+      <div class="rank-hat-frame" id="hudHat"></div>
+      <div><span class="rank-overline">CURRENT RANK</span><strong id="hudRank">Green Hat</strong><small id="hudTitle">BEGINNER / NOOB</small></div>
+    </div>
+    <div class="rep-line"><span>BREACH REP</span><strong id="repValue">0 <small>REP</small></strong></div>
+    <div class="progress-track"><span id="rankProgress"></span></div>
+    <div class="rank-progress-copy"><span id="rankProgressLabel">0 / 100 REP</span><button id="rankDetails" type="button">VIEW RANKS <b>↗</b></button></div>
+    <div class="panel-divider"></div>
+    <div class="panel-kicker stats-title"><span class="tiny-square blue"></span> SESSION STATS</div>
+    <div class="stat-row"><span>HIGH SCORE</span><strong id="highScore">000000</strong></div>
+    <div class="stat-row"><span>CORE STATUS</span><strong class="safe-status" id="coreStatus"><i></i> SECURE</strong></div>
+    <div class="panel-tip"><span class="tip-icon">⌁</span><span id="modeTip">Spawn behind the mid-line, defend your core, and push bugs through the rival’s defenses.</span></div>
+  </aside>
 
   <dialog class="app-dialog" id="ranksDialog" aria-labelledby="ranksTitle">
     <div class="dialog-head"><div><span class="dialog-kicker">OPERATOR DATABASE</span><h2 id="ranksTitle">Hacker Hat <span>Ranks</span></h2></div><button class="close-button" data-close="ranksDialog" aria-label="Close">×</button></div>

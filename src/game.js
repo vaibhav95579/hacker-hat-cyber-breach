@@ -15,7 +15,8 @@ import {
   duelUpgradeSpeed,
   mostUrgentBug,
   rankChangeLabel,
-  resolveDuelClock
+  resolveDuelClock,
+  safetyAlertStarted
 } from './game-rules.js';
 import {
   formatPartyConnectionDiagnostics,
@@ -45,6 +46,9 @@ const roundOverlay = $('#roundOverlay');
 const roundCard = $('#roundCard');
 const ranksDialog = $('#ranksDialog');
 const partyDialog = $('#partyDialog');
+const rankDrawer = $('#rankDrawer');
+const rankDrawerBackdrop = $('#rankDrawerBackdrop');
+const rankDrawerToggle = $('#rankDrawerToggle');
 
 const rankData = [
   { name: 'Green Hat', title: 'BEGINNER / NOOB', min: 0, max: 99, color: '#41e6a1', glow: '#41e6a1', danger: 'LOW', desc: 'Every legend starts somewhere. Learn the ropes and keep your system clean.' },
@@ -78,7 +82,6 @@ let muted = false;
 let audioContext;
 let sirenOscillator;
 let sirenGain;
-let sirenTimer;
 let mode = 'duel';
 let role = 'attacker';
 let duelSide = 'blue';
@@ -228,6 +231,21 @@ function updateProfile() {
   renderRanks();
 }
 
+function setRankDrawerOpen(open, restoreFocus = false) {
+  const isOpen = Boolean(open);
+  rankDrawer.classList.toggle('is-open', isOpen);
+  rankDrawer.setAttribute('aria-hidden', String(!isOpen));
+  rankDrawer.inert = !isOpen;
+  rankDrawerBackdrop.classList.toggle('is-open', isOpen);
+  rankDrawerBackdrop.setAttribute('aria-hidden', String(!isOpen));
+  rankDrawerToggle.setAttribute('aria-expanded', String(isOpen));
+  rankDrawerToggle.setAttribute('aria-label', isOpen ? 'Close rank and stats drawer' : 'Open rank and stats drawer');
+  rankDrawerToggle.title = isOpen ? 'Close rank and stats' : 'Open rank and stats';
+  document.body.classList.toggle('rank-drawer-open', isOpen);
+  if (isOpen) $('#rankDrawerClose').focus();
+  else if (restoreFocus) rankDrawerToggle.focus();
+}
+
 function renderRanks() {
   const current = rankFor();
   $('#rankList').innerHTML = rankData.map((rank, index) => `<article class="rank-item ${index === current ? 'current' : ''}"><span class="rank-icon">${hatSvg(index)}</span><div><strong>${rank.name} <small>· ${rank.min.toLocaleString()}+ REP</small></strong><small>${rank.title} · DANGER ${rank.danger}<br>${rank.desc}</small></div></article>`).join('');
@@ -286,33 +304,43 @@ function sound(name) {
 }
 
 function startSiren() {
-  if (muted || sirenOscillator) return;
+  if (muted || document.hidden || phase !== 'playing' || sirenOscillator) return;
   const ac = audio();
   if (!ac) return;
-  sirenOscillator = ac.createOscillator();
-  sirenGain = ac.createGain();
-  sirenOscillator.type = 'triangle';
-  sirenOscillator.frequency.value = 620;
-  sirenGain.gain.value = .018;
-  sirenOscillator.connect(sirenGain).connect(ac.destination);
-  sirenOscillator.start();
-  let high = false;
-  sirenTimer = setInterval(() => {
-    if (!sirenOscillator) return;
-    high = !high;
-    sirenOscillator.frequency.setTargetAtTime(high ? 830 : 590, ac.currentTime, .12);
-  }, 420);
+  const oscillator = ac.createOscillator();
+  const gain = ac.createGain();
+  sirenOscillator = oscillator;
+  sirenGain = gain;
+  oscillator.type = 'triangle';
+  oscillator.frequency.setValueAtTime(590, ac.currentTime);
+  oscillator.frequency.exponentialRampToValueAtTime(840, ac.currentTime + .18);
+  oscillator.frequency.exponentialRampToValueAtTime(520, ac.currentTime + .5);
+  gain.gain.setValueAtTime(.0001, ac.currentTime);
+  gain.gain.linearRampToValueAtTime(.018, ac.currentTime + .025);
+  gain.gain.exponentialRampToValueAtTime(.0001, ac.currentTime + .62);
+  oscillator.connect(gain).connect(ac.destination);
+  oscillator.onended = () => {
+    if (sirenOscillator !== oscillator) return;
+    sirenOscillator = null;
+    sirenGain = null;
+    oscillator.disconnect();
+    gain.disconnect();
+  };
+  oscillator.start(ac.currentTime);
+  oscillator.stop(ac.currentTime + .65);
 }
 
 function stopSiren() {
-  clearInterval(sirenTimer);
-  if (sirenOscillator) {
-    try { sirenOscillator.stop(); } catch { /* Already stopped. */ }
-    sirenOscillator.disconnect();
-    sirenGain?.disconnect();
-  }
+  const oscillator = sirenOscillator;
+  const gain = sirenGain;
   sirenOscillator = null;
   sirenGain = null;
+  if (oscillator) {
+    oscillator.onended = null;
+    try { oscillator.stop(); } catch { /* Already stopped. */ }
+    oscillator.disconnect();
+  }
+  gain?.disconnect();
 }
 
 function resizeCanvas() {
@@ -383,6 +411,8 @@ function openIntro() {
 }
 
 function startGame(selectedMode, isParty = false, remoteStart = false) {
+  stopSiren();
+  setRankDrawerOpen(false);
   mode = 'duel';
   role = 'attacker';
   duelParty = isParty;
@@ -438,6 +468,7 @@ function startGame(selectedMode, isParty = false, remoteStart = false) {
 }
 
 function showMenu() {
+  setRankDrawerOpen(false);
   phase = 'menu';
   mode = 'duel';
   role = 'attacker';
@@ -917,12 +948,15 @@ function scoreDuelBreach(team, bug) {
 function updateDuelSafety() {
   const blueDanger = bugs.some(bug => bug.team === 'red' && bug.y + bug.r >= canvasHeight * .84);
   const redDanger = bugs.some(bug => bug.team === 'blue' && bug.y - bug.r <= canvasHeight * .16);
-  if (blueDanger && !duelSafety.blue) { sound('alarm'); shake = Math.max(shake, 3); }
-  if (redDanger && !duelSafety.red) { sound('alarm'); shake = Math.max(shake, 3); }
+  const newCrossing = safetyAlertStarted(duelSafety.blue, blueDanger) || safetyAlertStarted(duelSafety.red, redDanger);
+  if (newCrossing) {
+    shake = Math.max(shake, 3);
+    startSiren();
+  }
   duelSafety = { blue: blueDanger, red: redDanger };
   arena.classList.toggle('duel-blue-danger', blueDanger);
   arena.classList.toggle('duel-red-danger', redDanger);
-  if (blueDanger || redDanger) startSiren(); else stopSiren();
+  if (!blueDanger && !redDanger) stopSiren();
 }
 
 function handleArenaTap(x, y) {
@@ -1371,10 +1405,12 @@ function updateGame(dt) {
       }
       const unsafe = bugs.some(bug => bug.y + bug.r >= safetyY());
       if (unsafe !== safetyActive) {
+        const newCrossing = safetyAlertStarted(safetyActive, unsafe);
         safetyActive = unsafe;
         arena.classList.toggle('safety-active', safetyActive);
         $('#breachBadge').classList.toggle('visible', safetyActive);
-        if (safetyActive) startSiren(); else stopSiren();
+        if (newCrossing) startSiren();
+        else stopSiren();
         updateHud();
       }
       if (role === 'defender') maybeDefenderWin();
@@ -2162,7 +2198,11 @@ function joinRoom(code) {
   }, PARTY_CONNECT_TIMEOUT_MS);
 }
 
-function showRanks() { renderRanks(); ranksDialog.showModal(); }
+function showRanks() {
+  setRankDrawerOpen(false);
+  renderRanks();
+  ranksDialog.showModal();
+}
 function showParty() {
   const activeHostRoom = Boolean(room.code && room.isHost);
   const activeJoinRoom = Boolean(room.code && !room.isHost);
@@ -2186,6 +2226,15 @@ $('#startDuel').addEventListener('click', () => {
 $('#ranksOpen').addEventListener('click', showRanks);
 $('#rankDetails').addEventListener('click', showRanks);
 $('#menuRanks').addEventListener('click', showRanks);
+rankDrawerToggle.addEventListener('click', () => setRankDrawerOpen(!rankDrawer.classList.contains('is-open')));
+$('#rankDrawerClose').addEventListener('click', () => setRankDrawerOpen(false, true));
+rankDrawerBackdrop.addEventListener('click', () => setRankDrawerOpen(false, true));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && rankDrawer.classList.contains('is-open')) {
+    event.preventDefault();
+    setRankDrawerOpen(false, true);
+  }
+});
 $('#partyOpen').addEventListener('click', showParty);
 $('#menuPartyOpen').addEventListener('click', showParty);
 $('#createParty').addEventListener('click', createRoom);
@@ -2227,7 +2276,7 @@ function toggleSound() {
   $('#menuSoundToggle').textContent = muted ? 'SOUND OFF' : 'SOUND ON';
   $('#soundIcon').textContent = muted ? '♪̸' : '♫';
   $('#muteToggle').setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
-  if (muted) stopSiren(); else if (safetyActive || (isDuelMode() && (duelSafety.blue || duelSafety.red))) startSiren();
+  if (muted) stopSiren();
   if (!muted) sound('tap');
 }
 $('#muteToggle').addEventListener('click', toggleSound);
@@ -2256,7 +2305,14 @@ canvas.addEventListener('pointerdown', event => {
   handleArenaTap(event.clientX - rect.left, event.clientY - rect.top);
 }, { passive: false });
 window.addEventListener('resize', resizeCanvas);
-window.addEventListener('beforeunload', () => closePartyChannel(true));
+window.addEventListener('pagehide', stopSiren);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopSiren();
+});
+window.addEventListener('beforeunload', () => {
+  stopSiren();
+  closePartyChannel(true);
+});
 
 setDifficulty(difficulty);
 updateProfile();

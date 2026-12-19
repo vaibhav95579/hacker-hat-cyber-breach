@@ -18,7 +18,8 @@ import {
   duelUpgradeSpeed,
   mostUrgentBug,
   rankChangeLabel,
-  resolveDuelClock
+  resolveDuelClock,
+  safetyAlertStarted
 } from '../src/game-rules.js';
 
 test('AI tap cadence matches the selected difficulty', () => {
@@ -81,6 +82,13 @@ test('end screen labels only an actual tier change as a new rank', () => {
   assert.equal(rankChangeLabel(2, 2), 'CURRENT RANK');
   assert.equal(rankChangeLabel(2, 3), 'NEW RANK');
   assert.equal(rankChangeLabel(3, 2), 'NEW RANK');
+});
+
+test('safety alerts fire only on a new crossing into danger', () => {
+  assert.equal(safetyAlertStarted(false, true), true);
+  assert.equal(safetyAlertStarted(true, true), false);
+  assert.equal(safetyAlertStarted(true, false), false);
+  assert.equal(safetyAlertStarted(false, false), false);
 });
 
 test('Duel Blitz spawns are restricted to each team’s own half', () => {

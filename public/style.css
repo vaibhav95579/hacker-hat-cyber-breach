@@ -208,6 +208,7 @@ body {
     display: block;
     min-width: 320px;
     min-height: 100vh;
+    min-height: 100dvh;
     margin: 0;
     align-items: initial;
     color: #e8edf5;
@@ -217,8 +218,8 @@ body {
 button, input { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-.app-shell { width: min(1540px, 100%); min-height: 100vh; margin: auto; padding: 0 42px; }
-.topbar { height: 82px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(126,148,174,.13); }
+.app-shell { width: min(1540px, 100%); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; margin: auto; padding: 0 42px; }
+.topbar { height: 82px; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(126,148,174,.13); }
 .brand { display: flex; align-items: center; gap: 12px; color: #f0f5fb; text-decoration: none; }
 .brand-mark { width: 42px; height: 36px; display: grid; place-items: center; filter: drop-shadow(0 0 8px #00aeef55); }
 .brand-mark svg { width: 42px; fill: var(--blue); }
@@ -235,9 +236,19 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .icon-button:hover { border-color: #00aeef80; background: #182532; color: #fff; }
 .icon-button span { color: var(--blue); font-size: 16px; }
 .icon-button em { font: normal 9px "JetBrains Mono", monospace; letter-spacing: .08em; }
-#app { max-width: none; width: 100%; }
-.game-layout { display: grid; grid-template-columns: 220px minmax(400px, 1fr) 220px; gap: 24px; padding-top: 40px; align-items: stretch; }
-.side-panel { min-height: 590px; padding: 21px 17px; border: 1px solid rgba(119,143,170,.15); border-radius: 8px; background: linear-gradient(160deg, rgba(23,31,41,.96), rgba(17,23,31,.96)); box-shadow: 0 18px 50px #00000014; }
+#app { max-width: none; width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.game-layout { width: 100%; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; padding: clamp(16px, 3vh, 28px) 0; align-items: start; }
+.side-panel { min-height: 0; padding: 21px 17px; border: 1px solid rgba(119,143,170,.15); border-radius: 8px; background: linear-gradient(160deg, rgba(23,31,41,.96), rgba(17,23,31,.96)); box-shadow: 0 18px 50px #00000014; }
+.rank-drawer-backdrop { position: fixed; z-index: 20; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: #02070bb5; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .24s ease, visibility .24s ease; }
+.rank-drawer-backdrop:hover { border: 0; background: #02070bb5; background-image: none; }
+.rank-drawer-backdrop.is-open { opacity: 1; visibility: visible; pointer-events: auto; }
+.rank-drawer { position: fixed; z-index: 21; inset: 0 auto 0 0; width: min(350px, calc(100vw - 28px)); height: 100vh; height: 100dvh; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 23px 20px; border: 1px solid rgba(119,143,170,.22); border-left: 0; border-radius: 0 10px 10px 0; background: linear-gradient(160deg, #171f29, #11171f); box-shadow: 18px 0 55px #0008; transform: translateX(-104%); visibility: hidden; transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s linear .28s; }
+.rank-drawer.is-open { transform: translateX(0); visibility: visible; transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s; }
+.drawer-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.drawer-close { width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid #35414d; border-radius: 4px; background: #1b252f; color: #aeb9c4; font-size: 20px; line-height: 1; cursor: pointer; }
+.drawer-close:hover { border-color: #00aeef88; color: #e8f8ff; }
+body.rank-drawer-open { overflow: hidden; }
+.rank-drawer-toggle[aria-expanded="true"] { border-color: #00aeef99; color: #e8f8ff; }
 .panel-kicker, .dialog-kicker { color: #7e8b99; font: 9px "JetBrains Mono", monospace; letter-spacing: .14em; }
 .tiny-square { width: 6px; height: 6px; display: inline-block; margin-right: 7px; background: #43dfa4; box-shadow: 0 0 8px #43dfa4; }
 .tiny-square.blue { background: var(--blue); box-shadow: 0 0 8px var(--blue); }
@@ -267,7 +278,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .panel-tip { display: flex; gap: 10px; margin-top: 25px; padding: 12px 10px; border: 1px solid #2a3541; border-radius: 5px; background: #19222c; color: #84919f; font-size: 9px; line-height: 1.65; }
 .panel-tip b { color: #c3ced8; font-weight: 500; }
 .tip-icon { color: var(--blue); font-size: 19px; line-height: 1; }
-.arena-column { min-width: 0; }
+.arena-column { min-width: 0; display: flex; flex-direction: column; }
 .arena-topline { min-height: 44px; display: flex; align-items: flex-start; justify-content: space-between; padding: 0 5px 12px; }
 .arena-name { display: flex; align-items: center; gap: 9px; padding-top: 4px; color: #a9b5c1; font: 10px "JetBrains Mono", monospace; letter-spacing: .1em; }
 .terminal-prompt { color: var(--blue); font-weight: 700; }
@@ -276,7 +287,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .arena-top-stats b { color: #e8eff5; font-size: 11px; font-weight: 500; }
 .arena-top-stats .status-pip { width: 5px; height: 5px; border-radius: 50%; background: #50dda4; box-shadow: 0 0 7px #50dda4; }
 .arena-top-stats .bug-mini { color: var(--red); font-size: 14px; }
-.arena-frame { position: relative; height: clamp(440px, 59vw, 600px); overflow: hidden; border: 1px solid #2c3948; border-radius: 7px; background: #0e151d; box-shadow: 0 22px 65px #00000040, inset 0 0 45px #00aeef0a; }
+.arena-frame { position: relative; width: min(100%, 900px, 84dvh); height: auto; aspect-ratio: 4 / 3; margin-inline: auto; overflow: hidden; border: 1px solid #2c3948; border-radius: 7px; background: #0e151d; box-shadow: 0 22px 65px #00000040, inset 0 0 45px #00aeef0a; }
 #gameCanvas { width: 100%; height: 100%; display: block; touch-action: manipulation; cursor: crosshair; }
 .canvas-vignette { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, #0d141a24 0%, transparent 20%, transparent 79%, #ff2e4d08 100%); }
 .arena-frame.safety-active { box-shadow: 0 0 24px #ff2e4d23, inset 0 0 70px #ff2e4d14; }
@@ -349,7 +360,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .mission-controls div { display: flex; align-items: center; gap: 10px; color: #99a6b3; font-size: 9px; }
 .mission-controls kbd { min-width: 44px; padding: 4px 5px; border: 1px solid #35414e; border-radius: 3px; color: #9eacb8; background: #1c252f; font: 7px "JetBrains Mono", monospace; text-align: center; }
 .mission-controls b { font-weight: 400; }
-.site-footer { display: flex; justify-content: space-between; padding: 28px 0 19px; color: #64717d; font: 8px "JetBrains Mono", monospace; letter-spacing: .08em; }
+.site-footer { display: flex; justify-content: space-between; margin-top: auto; padding: 16px 0 13px; color: #64717d; font: 8px "JetBrains Mono", monospace; letter-spacing: .08em; }
 .site-footer i { color: #8a97a4; font-style: normal; }
 .site-footer b { color: var(--blue); font-size: 9px; }
 .app-dialog { width: min(580px, calc(100vw - 28px)); max-height: min(85vh, 760px); padding: 26px; border: 1px solid #354352; border-radius: 8px; background: #141c25; color: #e8edf5; box-shadow: 0 24px 90px #000b; }
@@ -400,10 +411,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 @keyframes glitchIn { 0% { transform: translateX(5px); clip-path: inset(0 0 35%); } 30% { transform: translateX(-4px); clip-path: inset(32% 0 0); } 65% { transform: translateX(2px); clip-path: inset(0); } 100% { transform: none; } }
 @keyframes rankPromotion { 50% { color: #fff; text-shadow: 0 0 15px #00aeef, 0 0 25px #00aeef99; } }
 
-@media (min-width: 1450px) { .arena-frame { height: 620px; } .game-layout { grid-template-columns: 238px minmax(500px, 1fr) 238px; gap: 28px; } }
+@media (min-width: 1450px) { .arena-frame { width: min(100%, 900px, 84dvh); } .game-layout { grid-template-columns: minmax(0, 1fr) 238px; gap: 28px; } }
 @media (max-width: 1120px) {
     .app-shell { padding: 0 24px; }
-    .game-layout { grid-template-columns: 190px minmax(380px, 1fr); gap: 18px; }
+    .game-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 16px; }
     .mission-panel { grid-column: 1 / -1; min-height: 0; display: grid; grid-template-columns: 1.1fr 1fr 1fr; align-items: center; gap: 8px 18px; padding: 16px; }
     .mission-panel > .panel-kicker { grid-column: 1 / -1; }
     .mission-panel h2 { margin: 0; font-size: 21px; }
@@ -425,22 +436,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
     .icon-button { min-width: 35px; width: 35px; height: 34px; padding: 0; }
     .icon-button em { display: none; }
     .icon-button span { font-size: 14px; }
-    .game-layout { grid-template-columns: 1fr; gap: 12px; padding-top: 20px; }
-    .player-panel { min-height: 0; display: grid; grid-template-columns: 1fr 1.2fr 1.2fr; align-items: center; gap: 6px 12px; padding: 12px; }
-    .player-panel > .panel-kicker { grid-column: 1 / -1; }
-    .player-rank { margin: 4px 0; }
-    .rank-hat-frame { width: 44px; height: 39px; }
-    .rank-hat-frame .hat-svg { width: 33px; }
-    .rep-line { display: block; }
-    .rep-line strong { display: block; margin-top: 5px; }
-    .progress-track { grid-column: 1 / 3; margin-top: 4px; }
-    .rank-progress-copy { grid-column: 3; margin-top: 4px; }
-    .panel-divider, .stats-title, .stat-row { display: none; }
-    .panel-tip { grid-column: 1 / -1; margin: 4px 0 0; padding: 8px; font-size: 9px; }
+    .game-layout { grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 12px; }
     .arena-topline { min-height: 38px; padding-bottom: 7px; }
     .arena-name { font-size: 8px; }
     .arena-top-stats { gap: 10px; font-size: 8px; }
-    .arena-frame { height: clamp(390px, 112vw, 560px); }
     .menu-content { width: min(420px, 90%); }
     .menu-content h1 { font-size: clamp(39px, 11vw, 53px); }
     .mission-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; }
@@ -466,6 +465,16 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
     .party-choice { padding: 10px; }
     .arena-footer { font-size: 7px; }
     .arena-footer span:nth-child(2) { display: none; }
+}
+
+@media (max-height: 720px) {
+    .game-layout { padding-block: 10px; }
+    .arena-frame { width: min(100%, 900px, 76dvh); }
+    .site-footer { padding-block: 9px; }
+}
+
+@media (max-height: 720px) and (max-width: 760px) {
+    .mission-controls, .site-footer { display: none; }
 }
 
 .difficulty-picker { margin: 0 0 10px; }
