@@ -566,7 +566,7 @@ function createDuelBug(team, x, y, hp = 1, id) {
   return bug;
 }
 
-function spawnDuelBug(team, x, y, id) {
+function spawnDuelBug(team, x, y, id, actionId = null) {
   const half = canvasHeight / 2;
   const spawnY = team === 'blue'
     ? Math.max(half + 18, Math.min(canvasHeight - 42, y))
@@ -574,7 +574,7 @@ function spawnDuelBug(team, x, y, id) {
   const bug = createDuelBug(team, Math.max(20, Math.min(canvasWidth - 20, x)), spawnY, 1, id);
   addFloater(bug.x, bug.y - 20, 'DEPLOYED', team === 'blue' ? '#67ddff' : '#ff8091');
   burst(bug.x, bug.y, team === 'blue' ? '#00aeef' : '#ff2e4d', 8);
-  if (duelParty && room.isHost) broadcastDuelEvent({ type: 'duel-bug-spawn', bug: serializeDuelBug(bug) });
+  if (duelParty && room.isHost) broadcastDuelEvent({ type: 'duel-bug-spawn', bug: serializeDuelBug(bug), actionId });
   return bug;
 }
 
@@ -715,7 +715,7 @@ function damageDuelBug(bug, team, actionId = null) {
   if (duelParty && room.isHost) {
     broadcastDuelEvent({
       type: 'duel-bug-hit', id: bug.id, hp: bug.hp, removed: bug.hp === 0, team,
-      x: bug.x / canvasWidth, y: bug.y / canvasHeight, actionId
+      x: bug.x / canvasWidth, y: bug.y / canvasHeight, bug: serializeDuelBug(bug), actionId
     });
   }
   updateHud();
@@ -729,10 +729,12 @@ function applyDuelAction(team, x, y, actionId = null, target = {}) {
     const accepted = collectDuelBuffOrb(orb, team, actionId);
     return { accepted, kind: 'orb', orbId: orb.id };
   }
+  if (target.orbId) return { accepted: false, kind: 'stale-orb', orbId: target.orbId };
   const now = performance.now();
   if (now - duelLastAction[team] < 120) return { accepted: false, kind: 'cooldown' };
   duelLastAction[team] = now;
   const bug = target.bugId ? bugs.find(item => item.id === target.bugId) : findBugAt(x, y);
+  if (target.bugId && !bug) return { accepted: false, kind: 'stale-bug', bugId: target.bugId };
   if (bug) {
     if (bug.team === team) {
       const accepted = upgradeDuelBug(bug, team, actionId);
@@ -749,7 +751,7 @@ function applyDuelAction(team, x, y, actionId = null, target = {}) {
     return { accepted: false, kind: 'midline' };
   }
   const bugId = actionId ? `p-${actionId}` : undefined;
-  const spawnedBug = spawnDuelBug(team, x, y, bugId);
+  const spawnedBug = spawnDuelBug(team, x, y, bugId, actionId);
   updateHud();
   return { accepted: true, kind: 'spawn', bugId: spawnedBug.id };
 }
@@ -762,14 +764,65 @@ function sendDuelAction(x, y) {
     const bug = orb ? null : findBugAt(x, worldY);
     const actionId = `${room.id}-${++duelActionSequence}`;
     const pending = predictDuelAction(x, worldY, actionId, orb, bug);
-    if (pending) pendingDuelActions.set(actionId, pending);
+    const sentAt = performance.now();
+    if (pending) pendingDuelActions.set(actionId, { ...pending, sentAt });
     sendParty({
       type: 'duel-action', actionId, x: x / canvasWidth, y: worldY / canvasHeight,
-      sentAt: performance.now(), orbId: orb?.id, bugId: bug?.id
+      sentAt, orbId: orb?.id, bugId: bug?.id
     });
     return;
   }
   applyDuelAction(duelSide, x, worldY);
+}
+
+function predictDuelAction(x, y, actionId, orb = null, bug = null) {
+  if (orb) {
+    const previousBuff = duel.buffs[duelSide][orb.key];
+    orb.claimPending = true;
+    activateDuelBuff(duelSide, orb.key, x, y);
+    return { kind: 'orb', orbId: orb.id, key: orb.key, previousBuff };
+  }
+  if (bug?.team === duelSide) {
+    if (!duelCanUpgrade(bug, duelSide)) return null;
+    const previousBug = { ...bug };
+    if (!upgradeDuelBug(bug, duelSide)) return null;
+    return { kind: 'upgrade', bugId: bug.id, previousBug };
+  }
+  if (bug) {
+    const previousBug = { ...bug };
+    if (!damageDuelBug(bug, duelSide)) return null;
+    return { kind: 'hit', bugId: bug.id, previousBug };
+  }
+  if (!canSpawnDuelBug(duelSide, y, canvasHeight)) return null;
+  const spawnedBug = spawnDuelBug(duelSide, x, y, `p-${actionId}`, actionId);
+  return { kind: 'spawn', bugId: spawnedBug.id };
+}
+
+function handleDuelActionResult(message) {
+  const pending = pendingDuelActions.get(message.actionId);
+  if (!pending) return;
+  pendingDuelActions.delete(message.actionId);
+  if (Number.isFinite(pending.sentAt)) {
+    const sample = Math.max(0, performance.now() - pending.sentAt);
+    room.rttMs = room.rttMs * .7 + sample * .3;
+  }
+  if (!message.accepted) {
+    if (pending.kind === 'spawn') bugs = bugs.filter(bug => bug.id !== pending.bugId);
+    if (pending.kind === 'orb') {
+      const orb = buffOrbs.find(item => item.id === pending.orbId);
+      if (orb) orb.claimPending = false;
+    }
+    if (pending.previousBug) {
+      bugs = bugs.filter(bug => bug.id !== pending.bugId);
+      if (message.bug) applyDuelBugRecord(message.bug, false);
+      else if (message.bugPresent !== false && (pending.kind === 'hit' || pending.kind === 'upgrade')) {
+        bugs.push(pending.previousBug);
+      }
+    }
+  }
+  if (message.buffs) duel.buffs = message.buffs;
+  if (message.bugId && message.bug) applyDuelBugRecord(message.bug, false);
+  updateHud();
 }
 
 function finishDuel(winner, reason, broadcastResult = true, finalScores = null) {
@@ -826,6 +879,11 @@ function scoreDuelBreach(team, bug) {
     burst(bug.x, coreY, target === 'blue' ? '#00aeef' : '#ff2e4d', 14);
     sound('tap');
     bugs = bugs.filter(item => item.id !== bug.id);
+    broadcastDuelEvent({
+      type: 'duel-score', scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed,
+      remaining: duel.remaining, overtime: duel.overtime, overtimeRemaining: duel.overtimeRemaining,
+      buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id, blocked: true
+    });
     updateHud();
     return;
   }
@@ -837,6 +895,11 @@ function scoreDuelBreach(team, bug) {
   sound('alarm');
   bugs = bugs.filter(item => item.id !== bug.id);
   shake = Math.max(shake, 7);
+  broadcastDuelEvent({
+    type: 'duel-score', scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed,
+    remaining: duel.remaining, overtime: duel.overtime, overtimeRemaining: duel.overtimeRemaining,
+    buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id, flash: { ...duelBreachFlash }
+  });
   updateHud();
   if (duel.overtime) finishDuel(team, 'sudden-death');
 }
@@ -1047,40 +1110,77 @@ function processDuelAi(dt) {
   duelAiTimer = intervals[0] + Math.random() * (intervals[1] - intervals[0]);
 }
 
+function hasPendingBugAction(bugId) {
+  for (const action of pendingDuelActions.values()) {
+    if (action.bugId === bugId) return true;
+  }
+  return false;
+}
+
+function applyDuelBugRecord(snapshot, smooth = true) {
+  if (!snapshot || !duel) return null;
+  let bug = bugs.find(item => item.id === snapshot.id);
+  const isNew = !bug;
+  const x = snapshot.x * canvasWidth;
+  const y = snapshot.y * canvasHeight;
+  if (isNew) bug = createDuelBug(snapshot.team, x, y, snapshot.hp, snapshot.id);
+  if (!bug) return null;
+  if (smooth) {
+    const latency = Math.min(.18, Math.max(.02, room.rttMs / 2000));
+    const enemy = snapshot.team === 'blue' ? 'red' : 'blue';
+    const empScale = duel.buffs[enemy].emp > 0 ? .4 : 1;
+    const turboScale = duel.buffs[snapshot.team].turbo > 0 ? 1.25 : 1;
+    const direction = snapshot.team === 'blue' ? -1 : 1;
+    const targetX = x + snapshot.vx * latency;
+    const targetY = y + direction * snapshot.speed * empScale * turboScale * latency;
+    if (isNew) {
+      bug.x = targetX;
+      bug.y = targetY;
+    } else {
+      bug.x = reconcilePartyPosition(bug.x, targetX, .35);
+      bug.y = reconcilePartyPosition(bug.y, targetY, .35);
+    }
+  } else {
+    bug.x = x;
+    bug.y = y;
+  }
+  bug.team = snapshot.team;
+  if (!hasPendingBugAction(snapshot.id) || isNew) bug.hp = snapshot.hp;
+  bug.r = bugRadius(bug.hp);
+  bug.speed = snapshot.speed;
+  bug.baseSpeed = snapshot.baseSpeed ?? bug.baseSpeed;
+  bug.upgrades = snapshot.upgrades;
+  bug.vx = snapshot.vx;
+  return bug;
+}
+
 function applyDuelSnapshot(message) {
   if (!duel || !Array.isArray(message.bugs)) return;
   const previousBlueScore = duel.scoreBlue;
   const previousRedScore = duel.scoreRed;
   const liveIds = new Set(message.bugs.map(snapshot => snapshot.id));
-  for (const snapshot of message.bugs) {
-    let bug = bugs.find(item => item.id === snapshot.id);
-    if (!bug) bug = createDuelBug(snapshot.team, snapshot.x * canvasWidth, snapshot.y * canvasHeight, snapshot.hp, snapshot.id);
-    bug.team = snapshot.team;
-    bug.x = snapshot.x * canvasWidth;
-    bug.y = snapshot.y * canvasHeight;
-    bug.hp = snapshot.hp;
-    bug.r = bugRadius(bug.hp);
-    bug.speed = snapshot.speed;
-    bug.baseSpeed = snapshot.baseSpeed;
-    bug.upgrades = snapshot.upgrades;
-    bug.vx = snapshot.vx;
-  }
-  bugs = bugs.filter(bug => liveIds.has(bug.id));
+  for (const snapshot of message.bugs) applyDuelBugRecord(snapshot);
+  bugs = bugs.filter(bug => liveIds.has(bug.id) || hasPendingBugAction(bug.id));
   const orbSnapshots = Array.isArray(message.orbs) ? message.orbs : [];
   const liveOrbIds = new Set(orbSnapshots.map(snapshot => snapshot.id));
   for (const snapshot of orbSnapshots) {
     let orb = buffOrbs.find(item => item.id === snapshot.id);
-    if (!orb) orb = { ...snapshot };
-    Object.assign(orb, snapshot, { x: snapshot.x * canvasWidth, y: snapshot.y * canvasHeight, radius: 22, claimPending: false });
+    if (!orb) orb = { ...snapshot, claimPending: false };
+    Object.assign(orb, snapshot, {
+      x: snapshot.x * canvasWidth, y: snapshot.y * canvasHeight, radius: 22,
+      claimPending: orb.claimPending || false, pulse: orb.pulse || 0
+    });
     if (!buffOrbs.includes(orb)) buffOrbs.push(orb);
   }
-  buffOrbs = buffOrbs.filter(orb => liveOrbIds.has(orb.id));
+  buffOrbs = buffOrbs.filter(orb => liveOrbIds.has(orb.id) || orb.claimPending);
   duel.remaining = message.duel.remaining;
   duel.overtime = message.duel.overtime;
   duel.overtimeRemaining = message.duel.overtimeRemaining;
   duel.scoreBlue = message.duel.scoreBlue;
   duel.scoreRed = message.duel.scoreRed;
-  duel.buffs = message.duel.buffs;
+  duel.buffs = {
+    blue: { ...message.duel.buffs.blue }, red: { ...message.duel.buffs.red }
+  };
   if (duel.scoreBlue > previousBlueScore || duel.scoreRed > previousRedScore) {
     const team = duel.scoreBlue > previousBlueScore ? 'blue' : 'red';
     duelBreachFlash = { team, life: .32 };
@@ -1089,7 +1189,7 @@ function applyDuelSnapshot(message) {
   }
   if (message.flash?.life > duelBreachFlash.life) duelBreachFlash = { ...message.flash };
   duelMidlineFlash = message.midlineFlash || 0;
-  duelSafety = message.safety;
+  duelSafety = message.safety || { blue: false, red: false };
   arena.classList.toggle('duel-blue-danger', duelSafety.blue);
   arena.classList.toggle('duel-red-danger', duelSafety.red);
   if (duelSafety.blue || duelSafety.red) startSiren(); else stopSiren();
@@ -1097,28 +1197,92 @@ function applyDuelSnapshot(message) {
   updateHud();
 }
 
-function updateDuelGame(dt) {
-  if (duelParty && !room.isHost) {
-    duelMidlineFlash = Math.max(0, duelMidlineFlash - dt);
-    duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
-    renderDuelHud();
-    return;
+function applyDuelEvent(message) {
+  if (!duel) return;
+  if (message.type === 'duel-bug-spawn' || message.type === 'duel-bug-update') {
+    const predicted = message.actionId && pendingDuelActions.has(message.actionId);
+    applyDuelBugRecord(message.bug);
+    if (!predicted && message.bug) {
+      const x = message.bug.x * canvasWidth;
+      const y = message.bug.y * canvasHeight;
+      const teamColor = message.bug.team === 'red' ? '#ff2e4d' : '#00aeef';
+      addFloater(x, y - 20, message.type === 'duel-bug-spawn' ? 'DEPLOYED' : `+${message.bug.hp} HP`, teamColor);
+      burst(x, y, teamColor, message.type === 'duel-bug-spawn' ? 8 : 6);
+      sound(message.type === 'duel-bug-update' ? 'upgrade' : 'tap');
+    }
+  } else if (message.type === 'duel-bug-hit') {
+    const predicted = message.actionId && pendingDuelActions.has(message.actionId);
+    if (message.removed) bugs = bugs.filter(bug => bug.id !== message.id);
+    else applyDuelBugRecord(message.bug, false);
+    if (!predicted) {
+      addFloater(message.x * canvasWidth, message.y * canvasHeight, message.removed ? 'SQUASHED' : 'HIT', message.team === 'red' ? '#ff91a0' : '#7ceaff');
+      burst(message.x * canvasWidth, message.y * canvasHeight, message.team === 'red' ? '#ff2e4d' : '#00aeef', 10);
+      sound('tap');
+      shake = Math.max(shake, 2.2);
+    }
+  } else if (message.type === 'duel-buff-orb-spawn') {
+    const existing = buffOrbs.find(item => item.id === message.orb.id);
+    const orb = existing || { ...message.orb, pulse: Math.random() * 6, claimPending: false };
+    Object.assign(orb, message.orb, {
+      x: message.orb.x * canvasWidth, y: message.orb.y * canvasHeight, radius: 22,
+      pulse: orb.pulse || 0, claimPending: orb.claimPending || false
+    });
+    if (!existing) buffOrbs.push(orb);
+    addFloater(orb.x, orb.y - 31, `CONTESTED BUFF // ${DUEL_BUFFS[orb.key].short}`, '#ffe59a');
+    rings.push({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
+    burst(orb.x, orb.y, '#f6d675', 12);
+  } else if (message.type === 'duel-buff-claimed') {
+    buffOrbs = buffOrbs.filter(orb => orb.id !== message.orbId);
+    if (message.team && message.key && duel.buffs[message.team]) {
+      duel.buffs[message.team][message.key] = message.value;
+      if (!message.actionId || !pendingDuelActions.has(message.actionId)) {
+        showDuelBuffPickup(message.team, message.key, message.x * canvasWidth, message.y * canvasHeight);
+      }
+    }
+  } else if (message.type === 'duel-score') {
+    if (message.bugId) bugs = bugs.filter(bug => bug.id !== message.bugId);
+    duel.scoreBlue = message.scoreBlue;
+    duel.scoreRed = message.scoreRed;
+    duel.remaining = message.remaining;
+    duel.overtime = message.overtime;
+    duel.overtimeRemaining = message.overtimeRemaining;
+    if (message.buffs) duel.buffs = { blue: { ...message.buffs.blue }, red: { ...message.buffs.red } };
+    if (message.flash) duelBreachFlash = { ...message.flash };
+    const y = message.team === 'blue' ? 45 : canvasHeight - 45;
+    addFloater(canvasWidth / 2, y, message.blocked ? 'FIREWALL BLOCK' : '+1 BREACH POINT', message.team === 'blue' ? '#65e2ff' : '#ff8093');
+    sound(message.blocked ? 'tap' : 'alarm');
+  } else if (message.type === 'duel-clock') {
+    duel.remaining = message.remaining;
+    duel.overtime = message.overtime;
+    duel.overtimeRemaining = message.overtimeRemaining;
+    duel.scoreBlue = message.scoreBlue;
+    duel.scoreRed = message.scoreRed;
   }
+  renderDuelHud();
+  updateHud();
+}
+
+function updateDuelGame(dt) {
+  const predictingGuest = duelParty && !room.isHost;
   if (duel.overtime) {
-    duel.overtimeRemaining -= dt;
-    if (duel.overtimeRemaining <= 0) {
+    duel.overtimeRemaining = Math.max(0, duel.overtimeRemaining - dt);
+    if (!predictingGuest && duel.overtimeRemaining <= 0) {
       finishDuel(resolveDuelClock(duel.scoreBlue, duel.scoreRed, true), 'timeout');
       return;
     }
   } else {
-    duel.remaining -= dt;
-    if (duel.remaining <= 0) {
+    duel.remaining = Math.max(0, duel.remaining - dt);
+    if (!predictingGuest && duel.remaining <= 0) {
       const result = resolveDuelClock(duel.scoreBlue, duel.scoreRed);
       if (result === 'overtime') {
         duel.overtime = true;
         duel.overtimeRemaining = 10;
         sound('upgrade');
         addFloater(canvasWidth / 2, canvasHeight / 2, 'SUDDEN DEATH // 10 SECONDS', '#ffe4a0');
+        broadcastDuelEvent({
+          type: 'duel-clock', remaining: duel.remaining, overtime: true,
+          overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed
+        });
       } else {
         finishDuel(result, 'timeout');
         return;
@@ -1128,14 +1292,14 @@ function updateDuelGame(dt) {
   for (const team of ['blue', 'red']) {
     for (const key of ['emp', 'overclock', 'turbo']) duel.buffs[team][key] = Math.max(0, duel.buffs[team][key] - dt);
   }
-  duelBuffSpawnTimer -= dt;
+  if (!predictingGuest) duelBuffSpawnTimer -= dt;
   for (const orb of buffOrbs) {
     orb.life -= dt;
     orb.aiReadyIn = Math.max(0, orb.aiReadyIn - dt);
     orb.pulse += dt * 5;
   }
   buffOrbs = buffOrbs.filter(orb => orb.life > 0);
-  if (!buffOrbs.length && duelBuffSpawnTimer <= 0) {
+  if (!predictingGuest && !buffOrbs.length && duelBuffSpawnTimer <= 0) {
     spawnDuelBuffOrb();
     duelBuffSpawnTimer = duelBuffSpawnInterval();
   }
@@ -1152,7 +1316,7 @@ function updateDuelGame(dt) {
     bug.x += bug.vx * dt;
     bug.x = Math.max(bug.r + 5, Math.min(canvasWidth - bug.r - 5, bug.x));
     const scored = bug.team === 'blue' ? bug.y - bug.r <= 18 : bug.y + bug.r >= canvasHeight - 18;
-    if (scored) {
+    if (scored && !predictingGuest) {
       scoreDuelBreach(bug.team, bug);
       if (phase !== 'playing') break;
     }
@@ -1164,6 +1328,14 @@ function updateDuelGame(dt) {
   if (duelParty && room.isHost) {
     duelStateTimer -= dt;
     if (duelStateTimer <= 0) broadcastDuelState();
+    duelClockTimer -= dt;
+    if (duelClockTimer <= 0) {
+      sendParty({
+        type: 'duel-clock', remaining: duel.remaining, overtime: duel.overtime,
+        overtimeRemaining: duel.overtimeRemaining, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed
+      });
+      duelClockTimer = 1;
+    }
   }
 }
 
@@ -1628,16 +1800,21 @@ function receiveParty(message, transport = 'broadcast') {
     if (phase !== 'playing' && phase !== 'intro') startGame('duel', true, true);
   } else if (message.type === 'leave' && room.peer === message.sender) {
     showPartyDisconnected();
-  } else if (message.type === 'duel-orb-claim' && room.isHost && room.peer === message.sender && isDuelMode()) {
-    const orb = buffOrbs.find(item => item.id === message.orbId);
-    if (orb) collectDuelBuffOrb(orb, 'red');
-    else broadcastDuelState();
-  } else if (message.type === 'duel-buff-pickup' && !room.isHost && room.peer === message.sender && isDuelMode()) {
-    if (DUEL_BUFFS[message.key] && ['blue', 'red'].includes(message.team)) {
-      showDuelBuffPickup(message.team, message.key, message.x * canvasWidth, message.y * canvasHeight);
-    }
   } else if (message.type === 'duel-action' && room.isHost && room.peer === message.sender && isDuelMode()) {
-    applyDuelAction('red', message.x * canvasWidth, message.y * canvasHeight);
+    const result = applyDuelAction('red', message.x * canvasWidth, message.y * canvasHeight, message.actionId, {
+      bugId: message.bugId, orbId: message.orbId
+    });
+    const bugId = result.bugId || message.bugId || null;
+    const bug = bugId ? bugs.find(item => item.id === bugId) : null;
+    sendParty({
+      type: 'duel-action-result', actionId: message.actionId, accepted: result.accepted,
+      kind: result.kind, bugId, bugPresent: !!bug, bug: bug ? serializeDuelBug(bug) : null,
+      buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }
+    });
+  } else if (message.type === 'duel-action-result' && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    handleDuelActionResult(message);
+  } else if (['duel-bug-spawn', 'duel-bug-update', 'duel-bug-hit', 'duel-buff-orb-spawn', 'duel-buff-claimed', 'duel-score', 'duel-clock'].includes(message.type) && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    applyDuelEvent(message);
   } else if (message.type === 'duel-state' && !room.isHost && room.peer === message.sender && isDuelMode()) {
     applyDuelSnapshot(message);
   } else if (message.type === 'duel-result' && !room.isHost && room.peer === message.sender && isDuelMode()) {

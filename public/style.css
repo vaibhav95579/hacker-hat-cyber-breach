@@ -489,7 +489,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outl
 .duel-button:hover { border-color: #83eaff; background: linear-gradient(105deg, #0785ac, #0b96bb); box-shadow: 0 0 24px #00aeef55; }
 .duel-button .mode-icon { color: #b9f4ff; background: #07506a; text-shadow: 0 0 10px #00aeef; }
 .duel-button .mode-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.arena-frame, #gameCanvas { touch-action: none; }
+.arena-frame, #gameCanvas { touch-action: manipulation; overscroll-behavior: contain; }
 .duel-hud { position: absolute; z-index: 2; top: 12px; left: 50%; display: grid; grid-template-columns: minmax(90px, 1fr) 70px minmax(90px, 1fr); align-items: start; gap: 8px; width: min(440px, calc(100% - 24px)); transform: translateX(-50%); pointer-events: none; }
 .duel-team-score, .duel-clock { min-height: 53px; display: grid; grid-template-columns: 1fr auto; align-items: center; padding: 7px 10px; border: 1px solid #344352bb; border-radius: 4px; background: #101820d9; box-shadow: 0 7px 20px #0005; }
 .duel-team-score small, .duel-clock small { color: #9aa8b6; font: 7px "JetBrains Mono", monospace; letter-spacing: .08em; }
