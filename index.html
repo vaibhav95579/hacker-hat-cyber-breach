@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#10151c" />
+  <meta name="description" content="Enter Duel Blitz, the simultaneous 1v1 cyber arcade showdown in Hacker Hat: Cyber Breach." />
+  <title>Hacker Hat: Cyber Breach</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#home" aria-label="Hacker Hat home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 48"><path d="M10 28c1-13 9-21 22-21s21 8 22 21H10Z"/><path d="M5 31h54c-2 7-11 11-27 11S7 38 5 31Z"/><path d="M16 28c3-9 8-13 16-13" class="hat-glint"/></svg></span>
+        <span class="brand-copy"><strong>HACKER HAT</strong><small>CYBER BREACH <i>•</i> ARCADE</small></span>
+      </a>
+      <div class="topbar-status"><span class="live-dot"></span> CORE NETWORK <b>ONLINE</b></div>
+      <nav class="top-actions" aria-label="Game options">
+        <button class="icon-button" id="ranksOpen" type="button" title="Ranks and leaderboard"><span>⌘</span><em>RANKS</em></button>
+        <button class="icon-button" id="partyOpen" type="button" title="Create or join a Duel Blitz party"><span>◉</span><em>PARTY MODE</em></button>
+        <button class="icon-button sound-button" id="muteToggle" type="button" aria-label="Mute sound"><span id="soundIcon">♫</span><em id="soundLabel">SOUND ON</em></button>
+      </nav>
+    </header>
+
+    <main id="app">
+      <section class="game-layout" aria-label="Cyber Breach game">
+        <aside class="side-panel player-panel">
+          <div class="panel-kicker"><span class="tiny-square"></span> OPERATOR PROFILE</div>
+          <div class="player-rank">
+            <div class="rank-hat-frame" id="hudHat"></div>
+            <div><span class="rank-overline">CURRENT RANK</span><strong id="hudRank">Green Hat</strong><small id="hudTitle">BEGINNER / NOOB</small></div>
+          </div>
+          <div class="rep-line"><span>BREACH REP</span><strong id="repValue">0 <small>REP</small></strong></div>
+          <div class="progress-track"><span id="rankProgress"></span></div>
+          <div class="rank-progress-copy"><span id="rankProgressLabel">0 / 100 REP</span><button id="rankDetails" type="button">VIEW RANKS <b>↗</b></button></div>
+          <div class="panel-divider"></div>
+          <div class="panel-kicker stats-title"><span class="tiny-square blue"></span> SESSION STATS</div>
+          <div class="stat-row"><span>HIGH SCORE</span><strong id="highScore">000000</strong></div>
+          <div class="stat-row"><span>CORE STATUS</span><strong class="safe-status" id="coreStatus"><i></i> SECURE</strong></div>
+          <div class="panel-tip"><span class="tip-icon">⌁</span><span id="modeTip">Spawn behind the mid-line, defend your core, and push bugs through the rival’s defenses.</span></div>
+        </aside>
+
+        <section class="arena-column" aria-label="Game arena">
+          <div class="arena-topline">
+            <div class="arena-name"><span class="terminal-prompt">&gt;_</span><span id="modeLabel">AWAITING DEPLOYMENT</span></div>
+            <div class="arena-top-stats">
+              <span><i class="status-pip"></i> SCORE <b id="scoreValue">0000</b></span>
+              <span class="pool-stat"><b class="bug-mini">✹</b> BUGS <b id="activeValue">00</b></span>
+              <span class="pool-stat"><b class="bug-mini">✹</b> POOL <b id="poolValue">20</b></span>
+            </div>
+          </div>
+          <div class="arena-frame" id="arenaFrame">
+            <canvas id="gameCanvas" aria-label="Cyber Breach game arena"></canvas>
+            <div class="canvas-vignette"></div>
+            <div class="breach-badge" id="breachBadge"><span class="alert-mark">!</span> BREACH DETECTED!</div>
+            <section class="duel-hud hidden" id="duelHud" aria-live="polite" aria-label="Duel Blitz score">
+              <div class="duel-team-score blue-team"><small>PLAYER // BLUE</small><strong id="duelBlueScore">0</strong><span class="duel-buffs" id="duelBlueBuffs"></span></div>
+              <div class="duel-clock"><strong id="duelTimer">60</strong><small id="duelClockLabel">SECONDS</small></div>
+              <div class="duel-team-score red-team"><small>RIVAL // RED</small><strong id="duelRedScore">0</strong><span class="duel-buffs" id="duelRedBuffs"></span></div>
+            </section>
+
+            <section class="menu-overlay" id="menuOverlay" aria-label="Game menu">
+              <div class="menu-content">
+                <div class="eyebrow"><span></span> TERMINAL // DUEL BLITZ</div>
+                <h1>OWN THE<br /><span>BREACH.</span></h1>
+                <p class="menu-description">Attack the rival core. Defend your own. Every breach counts.</p>
+                <div class="difficulty-picker" role="group" aria-label="AI difficulty">
+                  <span>AI DIFFICULTY</span>
+                  <div><button type="button" data-difficulty="normal" aria-pressed="true">NORMAL</button><button type="button" data-difficulty="hard" aria-pressed="false">HARD</button><button type="button" data-difficulty="nightmare" aria-pressed="false">NIGHTMARE</button></div>
+                </div>
+                <div class="difficulty-picker timer-picker" role="group" aria-label="Duel Blitz match length">
+                  <span>MATCH LENGTH</span>
+                  <div class="duel-duration"><button type="button" data-duel-duration="60" aria-pressed="true">60 SEC</button><button type="button" data-duel-duration="90" aria-pressed="false">90 SEC</button></div>
+                </div>
+                <div class="mode-buttons">
+                  <button class="mode-button duel-button" id="startDuel" type="button"><span class="mode-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M9.5 12h5M12 9.5v5"/></svg></span><span><b>PLAY VS AI</b><small>DUEL BLITZ <i>·</i> SIMULTANEOUS 1V1</small></span><span class="button-arrow">→</span></button>
+                  <button class="mode-button party-menu-button" id="menuPartyOpen" type="button"><span class="mode-icon">◉</span><span><b>PARTY MODE</b><small>LIVE CROSS-DEVICE 1V1</small></span><span class="button-arrow">→</span></button>
+                </div>
+                <div class="menu-utility-row"><button type="button" id="menuRanks">RANKS <span>↗</span></button><button type="button" id="menuSoundToggle">SOUND ON</button></div>
+                <div class="menu-footnote"><span>LIMITLESS BUGS</span><span>·</span><span>60 / 90 SECOND MATCH</span><span>·</span><span>NO MERCY</span></div>
+              </div>
+            </section>
+
+            <section class="round-overlay hidden" id="roundOverlay" aria-live="assertive">
+              <div class="round-card" id="roundCard">
+                <div class="round-eyebrow" id="roundEyebrow">INCOMING TRANSMISSION</div>
+                <h2 id="roundTitle">WARNING: CYBER ATTACK DETECTED!</h2>
+                <p id="roundMessage">Bugs are entering the system. Clear all bugs to secure the core.</p>
+                <div class="round-result hidden" id="roundResult"></div>
+                <div class="round-actions hidden" id="roundActions">
+                  <button class="primary-button" id="retryButton" type="button">RETRY PROTOCOL <span>↻</span></button>
+                  <button class="text-button" id="homeButton" type="button">RETURN TO MENU</button>
+                </div>
+              </div>
+            </section>
+          </div>
+          <div class="arena-footer"><span><i class="footer-dot"></i> ENCRYPTION ACTIVE</span><span id="arenaHint">SELECT A PROTOCOL TO BEGIN</span><span>LATENCY <b>08</b> MS</span></div>
+        </section>
+
+        <aside class="side-panel mission-panel">
+          <div class="panel-kicker"><span class="tiny-square red"></span> MISSION BRIEF</div>
+          <h2 id="missionTitle">Attack and<br /><span>defend.</span></h2>
+          <p id="missionDescription">Spawn on your half, protect your core, and push bugs through the rival’s defenses.</p>
+          <div class="mission-divider"></div>
+          <div class="mission-objective"><span class="objective-icon">◎</span><div><small>YOUR OBJECTIVE</small><strong id="objectiveText">Win on Breach Points</strong></div></div>
+          <div class="mission-objective"><span class="objective-icon blue-icon">✳</span><div><small>THREAT LEVEL</small><strong id="threatText">UNDETECTED</strong></div></div>
+          <div class="ammo-card"><span class="ammo-icon">✹</span><span><small>BUG AMMO POOL</small><strong><b id="sidePoolValue">20</b> <i>REMAINING</i></strong></span></div>
+          <div class="mission-controls"><span>CONTROLS</span><div><kbd>CLICK</kbd> <b>Tap / deploy</b></div><div><kbd>TOUCH</kbd> <b>Tap the arena</b></div></div>
+        </aside>
+      </section>
+      <footer class="site-footer"><span>HACKER HAT: CYBER BREACH <i>v1.0</i></span><span>BUILT FOR THE BRAVE <b>◆</b></span><span>LOCAL SESSION <i>ENCRYPTED</i></span></footer>
+    </main>
+  </div>
+
+  <dialog class="app-dialog" id="ranksDialog" aria-labelledby="ranksTitle">
+    <div class="dialog-head"><div><span class="dialog-kicker">OPERATOR DATABASE</span><h2 id="ranksTitle">Hacker Hat <span>Ranks</span></h2></div><button class="close-button" data-close="ranksDialog" aria-label="Close">×</button></div>
+    <p class="dialog-intro">Earn Breach Rep by playing both sides. Every rank unlocks a new look.</p>
+    <div class="rank-list" id="rankList"></div>
+    <div class="leaderboard"><div class="leader-head"><span>RIVAL HACKERS</span><small>LOCAL LEADERBOARD</small></div><div id="leaderboardRows"></div></div>
+  </dialog>
+
+  <dialog class="app-dialog party-dialog" id="partyDialog" aria-labelledby="partyTitle">
+    <div class="dialog-head"><div><span class="dialog-kicker">PEER-TO-PEER ROOM // NO GAME SERVER</span><h2 id="partyTitle">Link up <span>anywhere</span></h2></div><button class="close-button" data-close="partyDialog" aria-label="Close">×</button></div>
+    <p class="dialog-intro">Play live across phone, laptop, or two browser tabs. The host takes Blue; the joining rival takes Red. Same-device tabs can connect locally as a fallback.</p>
+    <div class="party-choice-grid" id="partyChoiceGrid"><button id="createParty" class="party-choice" type="button"><span>＋</span><b>CREATE PARTY</b><small>Host as Blue and share a four-character room code</small></button><button id="joinParty" class="party-choice" type="button"><span>↗</span><b>JOIN PARTY</b><small>Enter the room code from your rival</small></button></div>
+    <div class="party-room hidden" id="partyRoom"><button class="party-back" type="button" data-party-back>← BACK</button><span class="dialog-kicker">YOUR ROOM CODE</span><div class="room-code-line"><strong id="roomCode">----</strong><button id="copyCode" type="button">COPY CODE</button></div><p id="partyStatus" aria-live="polite">Waiting for rival to join...</p><button class="primary-button full-button hidden" id="partyStart" type="button">START MATCH <span>→</span></button><button class="secondary-button full-button" id="partyAiStart" type="button">START VS AI INSTEAD <span>→</span></button></div>
+    <form class="join-form hidden" id="joinForm"><button class="party-back" type="button" data-party-back>← BACK</button><label for="joinCode">ROOM CODE</label><div><input id="joinCode" maxlength="4" autocomplete="off" placeholder="C94X" /><button class="primary-button" type="submit">JOIN MATCH <span>→</span></button></div><p id="joinStatus" aria-live="polite">Enter the four-character code shown by the host.</p></form>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

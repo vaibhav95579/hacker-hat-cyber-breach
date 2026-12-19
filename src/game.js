@@ -1,0 +1,1930 @@
+import Peer from 'peerjs';
+import {
+  ATTACKER_LANES,
+  DIFFICULTY_PROFILES,
+  attackerBurstLanes,
+  attackerBurstSize,
+  attackerSpawnY,
+  attackerStackHp,
+  canSpawnDuelBug,
+  duelBuffAiShouldContend,
+  duelBuffAiReactionDelay,
+  duelBuffSpawnInterval,
+  duelBuffSpawnPosition,
+  duelRepChangeDetails,
+  duelUpgradeSpeed,
+  mostUrgentBug,
+  rankChangeLabel,
+  resolveDuelClock
+} from './game-rules.js';
+import { formatPartyPeerError, mirrorPartyY, normalizePartyCode, partyPeerId } from './party-rules.js';
+
+const $ = selector => document.querySelector(selector);
+const peerOptions = () => ({
+  host: '0.peerjs.com',
+  port: 443,
+  path: '/',
+  secure: true,
+  debug: 2,
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+  }
+});
+const canvas = $('#gameCanvas');
+const ctx = canvas.getContext('2d');
+const arena = $('#arenaFrame');
+const gameLayout = $('.game-layout');
+const menuOverlay = $('#menuOverlay');
+const roundOverlay = $('#roundOverlay');
+const roundCard = $('#roundCard');
+const ranksDialog = $('#ranksDialog');
+const partyDialog = $('#partyDialog');
+
+const rankData = [
+  { name: 'Green Hat', title: 'BEGINNER / NOOB', min: 0, max: 99, color: '#41e6a1', glow: '#41e6a1', danger: 'LOW', desc: 'Every legend starts somewhere. Learn the ropes and keep your system clean.' },
+  { name: 'White Hat', title: 'ETHICAL DEFENDER', min: 100, max: 249, color: '#f4f8ff', glow: '#dcecff', danger: 'GUARDIAN', desc: 'A principled defender who protects systems and patches every weakness.' },
+  { name: 'Blue Hat', title: 'SECURITY PRO', min: 250, max: 499, color: '#00aeef', glow: '#00aeef', danger: 'ELEVATED', desc: 'A practiced security pro with sharp instincts and a cool head under fire.' },
+  { name: 'Grey Hat', title: 'GREY AREA', min: 500, max: 799, color: '#aeb8c2', glow: '#c4ccd4', danger: 'UNPREDICTABLE', desc: 'A clever wildcard. Their methods are mysterious; their results are not.' },
+  { name: 'Red Hat', title: 'CYBER VIGILANTE', min: 800, max: 1199, color: '#ff2e4d', glow: '#ff2e4d', danger: 'CRITICAL', desc: 'A relentless vigilante who turns every exploit into a warning shot.' },
+  { name: 'Black Hat', title: 'CYBER LEGEND', min: 1200, max: Infinity, color: '#111923', glow: '#ff2e4d', edge: '#00aeef', danger: 'MAXIMUM', desc: 'An infamous legend on the edge of the network, rimmed with danger.' }
+];
+
+const rivals = [
+  { name: 'NullPointer', rep: 1840 }, { name: 'packet_ghost', rep: 1065 },
+  { name: 'hex_maven', rep: 638 }, { name: 'BlueScreen', rep: 342 }, { name: 'patchwork', rep: 188 }
+];
+
+function readNumber(key, fallback = 0) {
+  try {
+    const value = Number(localStorage.getItem(key));
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+  } catch { return fallback; }
+}
+
+let rep = readNumber('hh-cyber-rep');
+let highScore = readNumber('hh-cyber-highscore');
+let difficulty = 'normal';
+try {
+  const savedDifficulty = localStorage.getItem('hh-cyber-difficulty');
+  if (DIFFICULTY_PROFILES[savedDifficulty]) difficulty = savedDifficulty;
+} catch { /* Difficulty remains Normal when storage is unavailable. */ }
+let muted = false;
+let audioContext;
+let sirenOscillator;
+let sirenGain;
+let sirenTimer;
+let mode = 'duel';
+let role = 'attacker';
+let duelSide = 'blue';
+let duelDuration = 60;
+let duel = null;
+let duelParty = false;
+let duelStateTimer = 0;
+let duelAiTimer = 0;
+let duelAiTapTimer = 0;
+let duelAiLane = 0;
+let duelBuffSpawnTimer = 0;
+let duelAiPointer = { x: 0, y: 0, vx: 0, vy: 0, visible: false, tap: 0 };
+let buffOrbs = [];
+let duelMidlineFlash = 0;
+let duelBreachFlash = { team: '', life: 0 };
+let duelSafety = { blue: false, red: false };
+let duelLastAction = { blue: 0, red: 0 };
+let phase = 'menu';
+let bugs = [];
+let particles = [];
+let floaters = [];
+let rings = [];
+let score = 0;
+let poolLeft = 20;
+let spawned = 0;
+let nextBugId = 0;
+let nextBuffOrbId = 0;
+let lastFrame = 0;
+let elapsed = 0;
+let introTimer = 0;
+let aiSpawnTimer = 0;
+let aiThinkTimer = 0;
+let aiTarget = null;
+let shake = 0;
+let safetyActive = false;
+let pointer = { x: 0, y: 0, vx: 0, vy: 0, visible: false, tap: 0 };
+let canvasWidth = 0;
+let canvasHeight = 0;
+let room = {
+  code: '', channel: null, role: 'attacker', matchMode: 'duel', duelDuration: 60,
+  connected: false, isHost: false, id: '', peer: '', helloTimer: null,
+  peerClient: null, connection: null, transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null
+};
+let aiLane = 0;
+let aiBurstSide = 0;
+let aiBurstLanes = [];
+let aiBurstRemaining = 0;
+let aiBurstTimer = 0;
+let partyStateTimer = 0;
+let toastTimer;
+
+const DUEL_BUFFS = {
+  emp: { label: 'EMP FREEZE', activeLabel: 'EMP ACTIVE', icon: '✳', short: 'EMP', duration: 3, color: '#78f0ff' },
+  overclock: { label: '2X OVERCLOCK', activeLabel: '2× DAMAGE', icon: '2×', short: '2X', duration: 5, color: '#ffc34d' },
+  shield: { label: 'FIREWALL SHIELD', activeLabel: 'SHIELD ON', icon: '⬡', short: 'SHIELD', duration: 0, color: '#8cff67' },
+  turbo: { label: 'TURBO SURGE', activeLabel: 'TURBO', icon: '↯', short: 'TURBO', duration: 4, color: '#ff62bd' }
+};
+
+function isDuelMode() { return mode === 'duel'; }
+
+function viewY(y) {
+  return duelParty ? mirrorPartyY(y, canvasHeight, duelSide) : y;
+}
+
+function createDuelState(duration = 60) {
+  return {
+    duration,
+    remaining: duration,
+    overtime: false,
+    overtimeRemaining: 10,
+    scoreBlue: 0,
+    scoreRed: 0,
+    buffs: {
+      blue: { emp: 0, overclock: 0, shield: 0, turbo: 0 },
+      red: { emp: 0, overclock: 0, shield: 0, turbo: 0 }
+    }
+  };
+}
+
+function renderDuelHud() {
+  if (!duel) return;
+  $('#duelBlueScore').textContent = String(duel.scoreBlue);
+  $('#duelRedScore').textContent = String(duel.scoreRed);
+  $('.blue-team small').textContent = duelSide === 'blue' ? 'PLAYER // BLUE' : 'RIVAL // BLUE';
+  $('.red-team small').textContent = duelSide === 'red' ? 'PLAYER // RED' : 'RIVAL // RED';
+  const timer = duel.overtime ? duel.overtimeRemaining : duel.remaining;
+  $('#duelTimer').textContent = String(Math.max(0, Math.ceil(timer))).padStart(2, '0');
+  $('#duelClockLabel').textContent = duel.overtime ? 'OVERTIME' : 'SECONDS';
+  $('.duel-clock').classList.toggle('overtime', duel.overtime);
+  for (const team of ['blue', 'red']) {
+    const badges = Object.entries(DUEL_BUFFS).filter(([key]) => duel.buffs[team][key] > 0);
+    $(`#duel${team === 'blue' ? 'Blue' : 'Red'}Buffs`).innerHTML = badges.map(([key, buff]) => {
+      const remaining = duel.buffs[team][key];
+      const charge = key === 'shield';
+      const value = charge ? `${remaining} ${remaining === 1 ? 'CHARGE' : 'CHARGES'}` : `${remaining.toFixed(1)}s`;
+      const progress = charge ? Math.min(100, remaining * 50) : Math.max(0, Math.min(100, remaining / buff.duration * 100));
+      return `<span class="duel-buff buff-${key}" title="${buff.label}" style="--buff-color:${buff.color}"><b class="duel-buff-icon">${buff.icon}</b><span class="duel-buff-copy"><strong>${buff.activeLabel}</strong><small>${value}</small><span class="duel-buff-bar"><span style="width:${progress}%"></span></span></span></span>`;
+    }).join('');
+  }
+}
+
+function difficultyProfile() { return DIFFICULTY_PROFILES[difficulty]; }
+
+function setDifficulty(value) {
+  if (!DIFFICULTY_PROFILES[value]) return;
+  difficulty = value;
+  try { localStorage.setItem('hh-cyber-difficulty', difficulty); } catch { /* Difficulty remains active for this session. */ }
+  document.querySelectorAll('[data-difficulty]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.difficulty === difficulty));
+  });
+}
+
+function rankFor(points = rep) {
+  for (let i = rankData.length - 1; i >= 0; i--) if (points >= rankData[i].min) return i;
+  return 0;
+}
+
+function hatSvg(index, extraClass = '') {
+  const rank = rankData[index];
+  const edge = rank.edge || 'transparent';
+  const split = index === 3 ? '<path d="M32 9C20 9 14 16 12 28h20Z" fill="#4d5864"/><path d="M32 9C43 9 51 16 53 28H32Z" fill="#d4dae0"/>' : '';
+  return `<svg class="hat-svg ${extraClass}" viewBox="0 0 64 48" aria-hidden="true" style="--hat-color:${rank.color};--hat-glow:${rank.glow};--hat-edge:${edge}"><path class="hat-crown" d="M10 28C11 14 19 7 32 7s21 7 22 21H10Z"/>${split}<path class="hat-brim" d="M5 31h54c-2 7-11 11-27 11S7 38 5 31Z"/><path class="hat-glow-stroke" d="M11 29h42M7 32c6 5 14 7 25 7s19-2 25-7"/></svg>`;
+}
+
+function updateProfile() {
+  const rankIndex = rankFor();
+  const rank = rankData[rankIndex];
+  const next = rankData[rankIndex + 1];
+  const previous = rank.min;
+  const progress = next ? Math.max(0, Math.min(100, (rep - previous) / (next.min - previous) * 100)) : 100;
+  $('#hudHat').innerHTML = hatSvg(rankIndex);
+  $('#hudRank').textContent = rank.name;
+  $('#hudTitle').textContent = rank.title;
+  $('#repValue').innerHTML = `${rep} <small>REP</small>`;
+  $('#rankProgress').style.width = `${progress}%`;
+  $('#rankProgressLabel').textContent = next ? `${rep} / ${next.min} REP` : `${rep} REP · MAX RANK`;
+  $('#highScore').textContent = String(highScore).padStart(6, '0');
+  renderRanks();
+}
+
+function renderRanks() {
+  const current = rankFor();
+  $('#rankList').innerHTML = rankData.map((rank, index) => `<article class="rank-item ${index === current ? 'current' : ''}"><span class="rank-icon">${hatSvg(index)}</span><div><strong>${rank.name} <small>· ${rank.min.toLocaleString()}+ REP</small></strong><small>${rank.title} · DANGER ${rank.danger}<br>${rank.desc}</small></div></article>`).join('');
+  $('#leaderboardRows').innerHTML = rivals.map((rival, index) => `<div class="leader-row"><span>${hatSvg(rankFor(rival.rep))}</span><strong>${String(index + 1).padStart(2, '0')} &nbsp;${rival.name}</strong><small>${rival.rep.toLocaleString()} REP</small></div>`).join('');
+}
+
+function saveProgress() {
+  try {
+    localStorage.setItem('hh-cyber-rep', String(rep));
+    localStorage.setItem('hh-cyber-highscore', String(highScore));
+  } catch { /* Storage can be unavailable in private browsing. */ }
+  updateProfile();
+}
+
+function toast(message) {
+  const node = $('#toast');
+  node.textContent = message;
+  node.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('visible'), 2300);
+}
+
+function audio() {
+  if (muted) return null;
+  try {
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioContext.state === 'suspended') audioContext.resume();
+    return audioContext;
+  } catch { return null; }
+}
+
+function tone(frequency, duration = .12, type = 'sine', volume = .045, endFrequency = frequency) {
+  const ac = audio();
+  if (!ac) return;
+  const oscillator = ac.createOscillator();
+  const gain = ac.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(frequency, ac.currentTime);
+  oscillator.frequency.exponentialRampToValueAtTime(Math.max(30, endFrequency), ac.currentTime + duration);
+  gain.gain.setValueAtTime(volume, ac.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.001, ac.currentTime + duration);
+  oscillator.connect(gain).connect(ac.destination);
+  oscillator.start();
+  oscillator.stop(ac.currentTime + duration + .02);
+}
+
+function sound(name) {
+  if (muted) return;
+  if (name === 'boot') { tone(140, .22, 'sawtooth', .035, 680); setTimeout(() => tone(310, .14, 'square', .018, 130), 90); }
+  if (name === 'tap') tone(210, .08, 'triangle', .05, 78);
+  if (name === 'upgrade') { tone(480, .16, 'sine', .035, 720); setTimeout(() => tone(690, .17, 'sine', .03, 1050), 90); }
+  if (name === 'buff') { [520, 780, 1040].forEach((frequency, index) => setTimeout(() => tone(frequency, .2, 'sine', .04, frequency * 1.08), index * 75)); }
+  if (name === 'alarm') { tone(730, .22, 'sawtooth', .035, 430); setTimeout(() => tone(510, .24, 'sawtooth', .03, 790), 100); }
+  if (name === 'rank') { [440, 554, 659, 880].forEach((n, i) => setTimeout(() => tone(n, .24, 'sine', .05, n * 1.02), i * 120)); }
+  if (name === 'crash') { tone(170, .7, 'sawtooth', .075, 36); setTimeout(() => tone(72, .5, 'square', .035, 32), 180); }
+}
+
+function startSiren() {
+  if (muted || sirenOscillator) return;
+  const ac = audio();
+  if (!ac) return;
+  sirenOscillator = ac.createOscillator();
+  sirenGain = ac.createGain();
+  sirenOscillator.type = 'triangle';
+  sirenOscillator.frequency.value = 620;
+  sirenGain.gain.value = .018;
+  sirenOscillator.connect(sirenGain).connect(ac.destination);
+  sirenOscillator.start();
+  let high = false;
+  sirenTimer = setInterval(() => {
+    if (!sirenOscillator) return;
+    high = !high;
+    sirenOscillator.frequency.setTargetAtTime(high ? 830 : 590, ac.currentTime, .12);
+  }, 420);
+}
+
+function stopSiren() {
+  clearInterval(sirenTimer);
+  if (sirenOscillator) {
+    try { sirenOscillator.stop(); } catch { /* Already stopped. */ }
+    sirenOscillator.disconnect();
+    sirenGain?.disconnect();
+  }
+  sirenOscillator = null;
+  sirenGain = null;
+}
+
+function resizeCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(rect.width * ratio);
+  canvas.height = Math.round(rect.height * ratio);
+  canvasWidth = rect.width;
+  canvasHeight = rect.height;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+}
+
+function safetyY() { return canvasHeight * .83; }
+
+function updateHud() {
+  const playerDuelScore = duel && duelSide === 'red' ? duel.scoreRed : duel?.scoreBlue;
+  $('#scoreValue').textContent = String(isDuelMode() && duel ? playerDuelScore : score).padStart(4, '0');
+  $('#poolValue').textContent = isDuelMode() ? '∞' : String(poolLeft).padStart(2, '0');
+  $('#sidePoolValue').textContent = String(poolLeft).padStart(2, '0');
+  $('#activeValue').textContent = String(bugs.length).padStart(2, '0');
+  const danger = isDuelMode() ? duelSafety.blue || duelSafety.red : safetyActive;
+  $('#coreStatus').innerHTML = danger ? '<i></i> BREACH ALERT' : '<i></i> SECURE';
+  $('#coreStatus').classList.toggle('safe-status', !danger);
+  $('#coreStatus').style.color = danger ? 'var(--red)' : '';
+  $('#threatText').textContent = danger ? 'BREACH DETECTED' : phase === 'playing' ? 'ACTIVE THREAT' : 'UNDETECTED';
+  $('#arenaHint').textContent = phase !== 'playing' ? 'READY FOR DUEL BLITZ' : isDuelMode()
+    ? 'SPAWN ON YOUR HALF · TAP ENEMY BUGS · STACK YOUR OWN'
+    : role === 'attacker' ? 'TAP EMPTY SPACE TO DEPLOY · TAP A BUG TO STACK' : 'TAP BUGS TO SQUASH · DEFEND THE CORE';
+  gameLayout.classList.toggle('duel-active', isDuelMode());
+  arena.classList.toggle('duel-mode', isDuelMode());
+  $('#duelHud').classList.toggle('hidden', !isDuelMode() || phase === 'menu');
+  if (isDuelMode()) renderDuelHud();
+}
+
+function setModeInfo() {
+  if (isDuelMode()) {
+    $('#modeLabel').textContent = duelParty ? 'DUEL BLITZ // PARTY LINK' : `DUEL BLITZ // VS ${difficulty.toUpperCase()} AI`;
+    $('#missionTitle').innerHTML = 'Attack and<br /><span>defend.</span>';
+    $('#missionDescription').textContent = 'Spawn on your half, protect your core, and push bugs through the rival’s defenses.';
+    $('#objectiveText').textContent = 'Win on Breach Points';
+    $('#modeTip').textContent = 'Spawn behind the mid-line. Tap enemy bugs to damage them; click your bugs to stack HP and speed.';
+    return;
+  }
+  const partyMode = mode === 'party';
+  const attacker = role === 'attacker';
+  $('#modeLabel').textContent = partyMode ? `PARTY LINK // ${attacker ? 'ATTACKER' : 'DEFENDER'}` : `${mode.toUpperCase()} MODE // VS AI RIVAL`;
+  $('#missionTitle').innerHTML = attacker ? 'Breach the<br /><span>perimeter.</span>' : 'Secure the<br /><span>core.</span>';
+  $('#missionDescription').textContent = attacker ? 'Stack your bugs and slip past the AI cursor. Push one through the dead end.' : 'Hunt every bug before the core is compromised. You can still fight back in the safety zone.';
+  $('#objectiveText').textContent = attacker ? 'Push one bug past the edge' : 'Clear all 20 bugs';
+  $('#modeTip').textContent = attacker
+    ? 'Click empty space above the line to spawn (20 pool). Click existing bugs to stack HP without spending pool.'
+    : 'Tap bugs to squash them before they cross the Safety Line.';
+}
+
+function openIntro() {
+  phase = 'intro';
+  introTimer = 2.5;
+  roundOverlay.classList.remove('hidden');
+  $('#roundEyebrow').textContent = isDuelMode() ? 'DUEL LINK // READY IN 00:02.5' : 'INCOMING TRANSMISSION // 00:02.5';
+  $('#roundTitle').textContent = isDuelMode() ? 'DUEL BLITZ INITIALIZING' : 'WARNING: CYBER ATTACK DETECTED!';
+  $('#roundMessage').textContent = isDuelMode() ? 'Both sides are live. Attack the rival core and defend your own.' : 'Bugs are entering the system. Clear all bugs to secure the core.';
+  $('#roundResult').classList.add('hidden');
+  $('#roundActions').classList.add('hidden');
+  roundCard.className = 'round-card alert';
+  sound('boot');
+  updateHud();
+}
+
+function startGame(selectedMode, isParty = false, remoteStart = false) {
+  mode = 'duel';
+  role = 'attacker';
+  duelParty = isParty;
+  duelSide = duelParty && !room.isHost ? 'red' : 'blue';
+  duelDuration = duelParty ? room.duelDuration : Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
+  duel = createDuelState(duelDuration);
+  phase = 'intro';
+  bugs = [];
+  buffOrbs = [];
+  particles = [];
+  floaters = [];
+  rings = [];
+  score = 0;
+  poolLeft = 20;
+  spawned = 0;
+  elapsed = 0;
+  aiSpawnTimer = 999;
+  aiThinkTimer = 1 / difficultyProfile().tapsPerSecond;
+  aiTarget = null;
+  aiLane = 0;
+  aiBurstSide = 0;
+  aiBurstLanes = [];
+  aiBurstRemaining = 0;
+  aiBurstTimer = 0;
+  partyStateTimer = 0;
+  duelStateTimer = 0;
+  duelAiTimer = .45;
+  duelAiTapTimer = 1 / difficultyProfile().tapsPerSecond;
+  duelAiLane = 0;
+  duelBuffSpawnTimer = duelBuffSpawnInterval();
+  duelAiPointer = { x: canvasWidth * .5, y: canvasHeight * .12, vx: 0, vy: 0, visible: false, tap: 0 };
+  duelMidlineFlash = 0;
+  duelBreachFlash = { team: '', life: 0 };
+  duelSafety = { blue: false, red: false };
+  duelLastAction = { blue: 0, red: 0 };
+  safetyActive = false;
+  pointer.visible = false;
+  pointer.vx = 0;
+  pointer.vy = 0;
+  arena.classList.remove('safety-active');
+  $('#breachBadge').classList.remove('visible');
+  menuOverlay.classList.add('hidden');
+  setModeInfo();
+  openIntro();
+  if (duelParty && !remoteStart && room.connected) {
+    sendParty({ type: 'start', difficulty, matchMode: 'duel', duelDuration });
+  }
+  if (isParty && partyDialog.open) partyDialog.close();
+}
+
+function showMenu() {
+  phase = 'menu';
+  mode = 'duel';
+  role = 'attacker';
+  duelParty = false;
+  duel = null;
+  bugs = [];
+  buffOrbs = [];
+  particles = [];
+  floaters = [];
+  rings = [];
+  score = 0;
+  poolLeft = 20;
+  spawned = 0;
+  elapsed = 0;
+  aiTarget = null;
+  pointer.visible = false;
+  duelAiPointer.visible = false;
+  safetyActive = false;
+  duelSafety = { blue: false, red: false };
+  partyStateTimer = 0;
+  $('#retryButton').classList.remove('hidden');
+  $('#homeButton').textContent = 'RETURN TO MENU';
+  menuOverlay.classList.remove('hidden');
+  roundOverlay.classList.add('hidden');
+  arena.classList.remove('safety-active');
+  arena.classList.remove('duel-blue-danger', 'duel-red-danger');
+  $('#breachBadge').classList.remove('visible');
+  $('#modeLabel').textContent = 'AWAITING DEPLOYMENT';
+  $('#missionTitle').innerHTML = 'Attack and<br /><span>defend.</span>';
+  $('#missionDescription').textContent = 'Spawn on your half, protect your core, and push bugs through the rival’s defenses.';
+  $('#objectiveText').textContent = 'Win on Breach Points';
+  $('#threatText').textContent = 'UNDETECTED';
+  stopSiren();
+  updateHud();
+}
+
+function addFloater(x, y, text, color = '#d9f7ff') {
+  floaters.push({ x, y, text, color, life: .9, maxLife: .9 });
+}
+
+function burst(x, y, color, amount = 14) {
+  for (let i = 0; i < amount; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 35 + Math.random() * 145;
+    particles.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: .35 + Math.random() * .55, maxLife: .9, size: 1 + Math.random() * 3, color });
+  }
+}
+
+function bugRadius(hp) { return 16 + Math.min(17, Math.max(0, hp - 1)) * 1.05; }
+
+function createBug(x, y, hp = 1, id) {
+  if (phase !== 'playing' && phase !== 'intro') return null;
+  const profile = difficultyProfile();
+  const bug = { id: id || `b${Date.now().toString(36)}-${++nextBugId}`, x, y, hp, r: bugRadius(hp), vx: (Math.random() - .5) * 10, speed: (22 + Math.random() * 18 + Math.min(hp, 12) * 1.4) * profile.fallSpeedScale, pulse: Math.random() * 6, upgrade: 0, hit: 0, born: elapsed };
+  bugs.push(bug);
+  return bug;
+}
+
+function spawnBug(x, y, hp = 1, id, fromRemote = false) {
+  const bug = createBug(x, y, hp, id);
+  if (!bug) return;
+  spawned++;
+  poolLeft = Math.max(0, 20 - spawned);
+  if (!fromRemote && mode === 'party' && role === 'attacker') sendParty({ type: 'spawn', bug: { id: bug.id, x: bug.x / canvasWidth, y: bug.y / canvasHeight, hp } });
+  addFloater(x, y - 22, 'INJECTED', '#5bcaf0');
+  burst(x, y, '#00aeef', 7);
+  updateHud();
+}
+
+function upgradeBug(bug, fromRemote = false) {
+  bug.hp++;
+  bug.r = bugRadius(bug.hp);
+  bug.upgrade = .42;
+  score += 2;
+  addFloater(bug.x, bug.y - bug.r - 5, `+${bug.hp} HP`, '#69d9ff');
+  rings.push({ x: bug.x, y: bug.y, radius: bug.r, life: .42, color: '#00aeef' });
+  burst(bug.x, bug.y, '#00aeef', 8);
+  sound('upgrade');
+  if (!fromRemote && mode === 'party' && role === 'attacker') sendParty({ type: 'upgrade', id: bug.id, hp: bug.hp });
+  updateHud();
+}
+
+function damageBug(bug, fromRemote = false) {
+  if (!bug || bug.hp <= 0) return;
+  bug.hp--;
+  bug.r = bugRadius(Math.max(1, bug.hp));
+  bug.hit = .18;
+  sound('tap');
+  shake = Math.max(shake, 2.5);
+  if (bug.hp <= 0) {
+    const index = bugs.findIndex(item => item.id === bug.id);
+    if (index >= 0) bugs.splice(index, 1);
+    score += 10;
+    addFloater(bug.x, bug.y, '+10', '#6ce5ae');
+    burst(bug.x, bug.y, '#ff637a', 18);
+  } else {
+    addFloater(bug.x, bug.y - 7, `-${1}`, '#ffd0d7');
+    burst(bug.x, bug.y, '#ff526e', 5);
+  }
+  if (!fromRemote && mode === 'party' && role === 'defender') sendParty({ type: 'hit', id: bug.id, hp: Math.max(0, bug.hp) });
+  updateHud();
+  maybeDefenderWin();
+}
+
+function hitById(id, hp) {
+  const bug = bugs.find(item => item.id === id);
+  if (!bug) return;
+  bug.hp = hp;
+  bug.r = bugRadius(Math.max(1, hp));
+  if (hp <= 0) {
+    bugs = bugs.filter(item => item.id !== id);
+    score += 10;
+    burst(bug.x, bug.y, '#ff526e', 14);
+  }
+  updateHud();
+  maybeDefenderWin();
+}
+
+function findBugAt(x, y) {
+  for (let i = bugs.length - 1; i >= 0; i--) {
+    const bug = bugs[i];
+    if (Math.hypot(x - bug.x, y - bug.y) <= bug.r + 10) return bug;
+  }
+  return null;
+}
+
+function duelCanUpgrade(bug, team) {
+  return team === 'blue' ? bug.y - bug.r > canvasHeight * .16 : bug.y + bug.r < canvasHeight * .84;
+}
+
+function createDuelBug(team, x, y, hp = 1, id) {
+  const baseSpeed = (50 + Math.random() * 12 + Math.min(hp, 10) * 1.2) * difficultyProfile().fallSpeedScale;
+  const bug = {
+    id: id || `d${Date.now().toString(36)}-${++nextBugId}`, team, x, y, hp, r: bugRadius(hp),
+    vx: (Math.random() - .5) * 15, baseSpeed, upgrades: 0, speed: baseSpeed,
+    pulse: Math.random() * 6, upgrade: 0, hit: 0, born: elapsed
+  };
+  bugs.push(bug);
+  return bug;
+}
+
+function spawnDuelBug(team, x, y) {
+  const half = canvasHeight / 2;
+  const spawnY = team === 'blue'
+    ? Math.max(half + 18, Math.min(canvasHeight - 42, y))
+    : Math.max(42, Math.min(half - 18, y));
+  const bug = createDuelBug(team, Math.max(20, Math.min(canvasWidth - 20, x)), spawnY);
+  addFloater(bug.x, bug.y - 20, 'DEPLOYED', team === 'blue' ? '#67ddff' : '#ff8091');
+  burst(bug.x, bug.y, team === 'blue' ? '#00aeef' : '#ff2e4d', 8);
+  return bug;
+}
+
+function serializeDuelBug(bug) {
+  return {
+    id: bug.id, team: bug.team, x: bug.x / canvasWidth, y: bug.y / canvasHeight, hp: bug.hp,
+    speed: bug.speed, baseSpeed: bug.baseSpeed, upgrades: bug.upgrades, vx: bug.vx
+  };
+}
+
+function showDuelBuffPickup(team, key, x, y) {
+  const buff = DUEL_BUFFS[key];
+  if (!buff || !duel) return;
+  const claimant = team === duelSide ? 'PLAYER GRABBED' : 'RIVAL STOLE';
+  const ringColor = buff.color;
+  addFloater(x, y, `${claimant} ${buff.short}!`, ringColor);
+  rings.push({ x, y, radius: 24, life: .65, color: ringColor });
+  burst(x, y, ringColor, 18);
+  sound('buff');
+}
+
+function activateDuelBuff(team, key, x, y) {
+  const buff = DUEL_BUFFS[key];
+  if (!buff || !duel) return;
+  if (key === 'shield') duel.buffs[team].shield++;
+  else duel.buffs[team][key] = buff.duration;
+  showDuelBuffPickup(team, key, x, y);
+  if (duelParty && room.isHost) {
+    sendParty({ type: 'duel-buff-pickup', team, key, x: x / canvasWidth, y: y / canvasHeight });
+  }
+  updateHud();
+}
+
+function spawnDuelBuffOrb() {
+  if (!duel || buffOrbs.length) return null;
+  const options = Object.keys(DUEL_BUFFS);
+  const key = options[Math.floor(Math.random() * options.length)];
+  const position = duelBuffSpawnPosition(canvasWidth, canvasHeight);
+  const orb = {
+    id: `o${Date.now().toString(36)}-${++nextBuffOrbId}`,
+    key,
+    x: position.x,
+    y: position.y,
+    radius: 22,
+    life: 5.5,
+    maxLife: 5.5,
+    pulse: Math.random() * Math.PI * 2,
+    aiReadyIn: duelParty ? 0 : duelBuffAiReactionDelay(difficulty),
+    aiWillContend: !duelParty && duelBuffAiShouldContend(difficulty)
+  };
+  buffOrbs.push(orb);
+  addFloater(orb.x, orb.y - 31, `CONTESTED BUFF // ${DUEL_BUFFS[key].short}`, '#ffe59a');
+  rings.push({ x: orb.x, y: orb.y, radius: 28, life: .65, color: '#f6d675' });
+  burst(orb.x, orb.y, '#f6d675', 12);
+  if (duelParty && room.isHost) broadcastDuelState();
+  return orb;
+}
+
+function findBuffOrbAt(x, y) {
+  for (let i = buffOrbs.length - 1; i >= 0; i--) {
+    const orb = buffOrbs[i];
+    if (Math.hypot(x - orb.x, y - orb.y) <= orb.radius + 9) return orb;
+  }
+  return null;
+}
+
+function collectDuelBuffOrb(orb, team) {
+  const index = buffOrbs.findIndex(item => item.id === orb.id);
+  if (index < 0) return false;
+  buffOrbs.splice(index, 1);
+  activateDuelBuff(team, orb.key, orb.x, orb.y);
+  if (duelParty && room.isHost) broadcastDuelState();
+  return true;
+}
+
+function serializeDuelOrb(orb) {
+  return {
+    id: orb.id, key: orb.key,
+    x: orb.x / canvasWidth, y: orb.y / canvasHeight,
+    life: orb.life, maxLife: orb.maxLife, pulse: orb.pulse,
+    aiReadyIn: orb.aiReadyIn, aiWillContend: orb.aiWillContend
+  };
+}
+
+function broadcastDuelState() {
+  if (!duelParty || !room.isHost || !duel) return;
+  sendParty({
+    type: 'duel-state',
+    bugs: bugs.map(serializeDuelBug),
+    orbs: buffOrbs.map(serializeDuelOrb),
+    duel: { ...duel, buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } } },
+    safety: { ...duelSafety },
+    flash: { ...duelBreachFlash },
+    midlineFlash: duelMidlineFlash
+  });
+  duelStateTimer = .07;
+}
+
+function upgradeDuelBug(bug, team) {
+  if (bug.team !== team || !duelCanUpgrade(bug, team)) return;
+  bug.hp++;
+  bug.upgrades++;
+  bug.speed = duelUpgradeSpeed(bug.baseSpeed, bug.upgrades);
+  bug.r = bugRadius(bug.hp);
+  bug.upgrade = .48;
+  addFloater(bug.x, bug.y - bug.r - 5, `+${bug.hp} HP · SPEED`, team === 'blue' ? '#73e6ff' : '#ff8797');
+  rings.push({ x: bug.x, y: bug.y, radius: bug.r, life: .48, color: team === 'blue' ? '#00aeef' : '#ff2e4d' });
+  burst(bug.x, bug.y, team === 'blue' ? '#00aeef' : '#ff2e4d', 8);
+  sound('upgrade');
+}
+
+function damageDuelBug(bug, team) {
+  if (!bug || bug.team === team || bug.hp <= 0) return;
+  const overclockActive = duel.buffs[team].overclock > 0;
+  const damage = overclockActive ? 2 : 1;
+  bug.hp = Math.max(0, bug.hp - damage);
+  bug.r = bugRadius(Math.max(1, bug.hp));
+  bug.hit = .2;
+  sound('tap');
+  shake = Math.max(shake, 2.2);
+  if (overclockActive) rings.push({ x: bug.x, y: bug.y, radius: bug.r + 5, life: .32, color: '#ffc34d' });
+  if (!bug.hp) {
+    bugs = bugs.filter(item => item.id !== bug.id);
+    addFloater(bug.x, bug.y, 'SQUASHED', team === 'blue' ? '#7ceaff' : '#ff91a0');
+    burst(bug.x, bug.y, bug.team === 'blue' ? '#00aeef' : '#ff2e4d', 16);
+    if (overclockActive) burst(bug.x, bug.y, '#ffc34d', 14);
+  } else {
+    addFloater(bug.x, bug.y - 8, `-${damage}`, overclockActive ? '#ffd16e' : '#fff0f3');
+    burst(bug.x, bug.y, overclockActive ? '#ffc34d' : bug.team === 'blue' ? '#00aeef' : '#ff526e', overclockActive ? 14 : 6);
+  }
+  updateHud();
+}
+
+function applyDuelAction(team, x, y) {
+  if (phase !== 'playing' || !duel) return;
+  const orb = findBuffOrbAt(x, y);
+  if (orb) {
+    collectDuelBuffOrb(orb, team);
+    return;
+  }
+  const now = performance.now();
+  if (now - duelLastAction[team] < 120) return;
+  duelLastAction[team] = now;
+  const bug = findBugAt(x, y);
+  if (bug) {
+    if (bug.team === team) upgradeDuelBug(bug, team);
+    else damageDuelBug(bug, team);
+    return;
+  }
+  if (!canSpawnDuelBug(team, y, canvasHeight)) {
+    duelMidlineFlash = .42;
+    arena.classList.remove('duel-midline-alert');
+    void arena.offsetWidth;
+    arena.classList.add('duel-midline-alert');
+    return;
+  }
+  spawnDuelBug(team, x, y);
+  updateHud();
+}
+
+function sendDuelAction(x, y) {
+  const worldY = duelParty ? mirrorPartyY(y, canvasHeight, duelSide) : y;
+  if (duelParty && !room.isHost) {
+    const orb = findBuffOrbAt(x, worldY);
+    if (orb) {
+      if (!orb.claimPending) {
+        orb.claimPending = true;
+        sendParty({ type: 'duel-orb-claim', orbId: orb.id });
+      }
+      return;
+    }
+    sendParty({ type: 'duel-action', x: x / canvasWidth, y: worldY / canvasHeight });
+    return;
+  }
+  applyDuelAction(duelSide, x, worldY);
+}
+
+function finishDuel(winner, reason, broadcastResult = true, finalScores = null) {
+  if (phase === 'ended' || !duel) return;
+  if (finalScores) {
+    duel.scoreBlue = finalScores.scoreBlue;
+    duel.scoreRed = finalScores.scoreRed;
+  }
+  phase = 'ended';
+  stopSiren();
+  const won = winner === duelSide;
+  const playerScore = duelSide === 'blue' ? duel.scoreBlue : duel.scoreRed;
+  const rivalScore = duelSide === 'blue' ? duel.scoreRed : duel.scoreBlue;
+  const margin = reason === 'sudden-death' ? 1 : Math.abs(playerScore - rivalScore);
+  const rewardDifficulty = duelParty ? 'normal' : difficulty;
+  const rewardDetails = duelRepChangeDetails(winner, duelSide, playerScore, rivalScore, rewardDifficulty, reason === 'sudden-death');
+  const calculatedReward = rewardDetails.change;
+  const previousRank = rankFor(rep);
+  const previousRep = rep;
+  rep = Math.max(0, rep + calculatedReward);
+  const reward = rep - previousRep;
+  const currentRank = rankFor(rep);
+  highScore = Math.max(highScore, playerScore);
+  saveProgress();
+  if (currentRank > previousRank) sound('rank');
+  else if (!won && winner !== 'draw') sound('crash');
+  const scoreLine = `FINAL BREACH SCORE &nbsp; <b>${playerScore} — ${rivalScore}</b>`;
+  const marginLine = winner === 'draw' ? '0 BUG MARGIN' : `${won ? '+' : '-'}${margin} BUG MARGIN`;
+  const repCap = rewardDetails.cap === null ? '' : `MAX ${rewardDetails.change >= 0 ? '+' : '-'}${rewardDetails.cap}`;
+  const repNote = rewardDetails.cap === null ? '' : `(${rewardDetails.capped ? 'CAPPED · ' : ''}${repCap}${reward !== calculatedReward ? ' · FLOOR 0' : ''})`;
+  $('#roundEyebrow').textContent = reason === 'sudden-death' ? 'SUDDEN DEATH COMPLETE' : 'DUEL BLITZ COMPLETE';
+  $('#roundTitle').textContent = winner === 'draw' ? 'DUEL DRAW — CORES SECURED'
+    : won ? reason === 'sudden-death' ? 'DUEL VICTORY — RIVAL CORE BREACHED!' : 'DUEL VICTORY — POINTS LEAD SECURED!'
+      : reason === 'sudden-death' ? 'DUEL DEFEAT — YOUR CORE WAS BREACHED' : 'DUEL DEFEAT — POINTS LEAD LOST';
+  $('#roundMessage').textContent = winner === 'draw' ? 'No breach landed during overtime. Both cores held.' : reason === 'sudden-death' ? 'The first unshielded core breach decided the match.' : 'The match clock expired. Breach Points decide the winner.';
+  const changedRank = currentRank !== previousRank;
+  const rankClass = changedRank ? ' rank-result-changed' : '';
+  $('#roundResult').innerHTML = `${scoreLine}<br>${won ? 'WIN' : winner === 'draw' ? 'MATCH' : 'LOSS'} MARGIN &nbsp; <b>${marginLine}</b><br>REP / HAT CHANGE &nbsp; <strong>${reward > 0 ? '+' : ''}${reward} REP</strong> <small>${repNote}</small><br><span class="rank-result${rankClass}">${rankChangeLabel(previousRank, currentRank)} &nbsp; <strong>${rankData[currentRank].name.toUpperCase()}</strong></span>`;
+  $('#roundResult').classList.remove('hidden');
+  $('#roundActions').classList.remove('hidden');
+  roundCard.className = `round-card ${won ? 'won' : 'alert'}`;
+  roundOverlay.classList.remove('hidden');
+  if (!won) shake = 12;
+  if (broadcastResult && duelParty && room.isHost) sendParty({ type: 'duel-result', winner, reason, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed });
+  updateHud();
+}
+
+function scoreDuelBreach(team, bug) {
+  const target = team === 'blue' ? 'red' : 'blue';
+  const coreY = target === 'blue' ? canvasHeight - 18 : 18;
+  if (duel.buffs[target].shield > 0) {
+    duel.buffs[target].shield--;
+    addFloater(bug.x, coreY, 'FIREWALL BLOCK', target === 'blue' ? '#74e7ff' : '#ff9cab');
+    burst(bug.x, coreY, target === 'blue' ? '#00aeef' : '#ff2e4d', 14);
+    sound('tap');
+    bugs = bugs.filter(item => item.id !== bug.id);
+    updateHud();
+    return;
+  }
+  if (team === 'blue') duel.scoreBlue++;
+  else duel.scoreRed++;
+  duelBreachFlash = { team, life: .32 };
+  addFloater(bug.x, coreY, '+1 BREACH POINT', team === 'blue' ? '#65e2ff' : '#ff8093');
+  burst(bug.x, coreY, team === 'blue' ? '#00aeef' : '#ff2e4d', 18);
+  sound('alarm');
+  bugs = bugs.filter(item => item.id !== bug.id);
+  shake = Math.max(shake, 7);
+  updateHud();
+  if (duel.overtime) finishDuel(team, 'sudden-death');
+}
+
+function updateDuelSafety() {
+  const blueDanger = bugs.some(bug => bug.team === 'red' && bug.y + bug.r >= canvasHeight * .84);
+  const redDanger = bugs.some(bug => bug.team === 'blue' && bug.y - bug.r <= canvasHeight * .16);
+  if (blueDanger && !duelSafety.blue) { sound('alarm'); shake = Math.max(shake, 3); }
+  if (redDanger && !duelSafety.red) { sound('alarm'); shake = Math.max(shake, 3); }
+  duelSafety = { blue: blueDanger, red: redDanger };
+  arena.classList.toggle('duel-blue-danger', blueDanger);
+  arena.classList.toggle('duel-red-danger', redDanger);
+  if (blueDanger || redDanger) startSiren(); else stopSiren();
+}
+
+function handleArenaTap(x, y) {
+  if (phase !== 'playing') return;
+  pointer = { x, y, visible: true, tap: .2 };
+  if (isDuelMode()) {
+    sendDuelAction(x, y);
+    return;
+  }
+  const bug = findBugAt(x, y);
+  if (role === 'attacker') {
+    if (bug) {
+      if (bug.y + bug.r < safetyY()) upgradeBug(bug);
+      return;
+    }
+    if (y >= safetyY() || poolLeft <= 0) return;
+    spawnBug(x, y);
+    return;
+  }
+  if (bug) damageBug(bug);
+}
+
+function maybeDefenderWin() {
+  if (phase !== 'playing' || role !== 'defender') return;
+  if (spawned >= 20 && bugs.length === 0) finishRound(true, 'defended');
+}
+
+function finishRound(won, outcome, broadcastResult = true) {
+  if (phase === 'ended') return;
+  phase = 'ended';
+  stopSiren();
+  const reward = won ? 25 + Math.floor(Math.random() * 11) : -(10 + Math.floor(Math.random() * 6));
+  const previousRank = rankFor(rep);
+  rep = Math.max(0, rep + reward);
+  const currentRank = rankFor(rep);
+  highScore = Math.max(highScore, score);
+  saveProgress();
+  if (currentRank > previousRank) sound('rank');
+  else if (!won) sound('crash');
+
+  const isDefended = outcome === 'defended';
+  const title = isDefended
+    ? 'ATTACK DEFENDED — SYSTEM SECURED!'
+    : won ? 'BREACH SUCCESSFUL — CORE OVERRUN!' : 'SYSTEM CRASHED — SYSTEM SUCCESSFULLY HACKED';
+  $('#roundEyebrow').textContent = won ? 'PROTOCOL COMPLETE' : 'CONNECTION LOST';
+  $('#roundTitle').textContent = title;
+  $('#roundMessage').textContent = isDefended
+    ? (won ? 'All 20 attacker bugs were cleared. The core is safe—for now.' : 'The Defender cleared every bug. Your breach was stopped.')
+    : won ? 'Your bugs made it through. The AI defender was overwhelmed.' : 'A bug crossed the Dead End. The attacker got through the defenses.';
+  const changedRank = currentRank !== previousRank;
+  const rankClass = changedRank ? ' rank-result-changed' : '';
+  $('#roundResult').innerHTML = `FINAL SCORE &nbsp; <b>${String(score).padStart(4, '0')}</b><br>REP CHANGE &nbsp; <strong>${reward > 0 ? '+' : ''}${reward} REP</strong><br><span class="rank-result${rankClass}">${rankChangeLabel(previousRank, currentRank)} &nbsp; <strong>${rankData[currentRank].name.toUpperCase()}</strong></span>`;
+  $('#roundResult').classList.remove('hidden');
+  $('#roundActions').classList.remove('hidden');
+  roundCard.className = `round-card ${won ? 'won' : 'alert'}`;
+  roundOverlay.classList.remove('hidden');
+  if (!won) shake = 16;
+  if (broadcastResult && mode === 'party' && room.channel) {
+    sendParty({ type: 'result', winnerRole: won ? role : role === 'attacker' ? 'defender' : 'attacker', outcome });
+  }
+  updateHud();
+}
+
+function spawnAiAttackerBug(lane, profile) {
+  const laneCenter = ATTACKER_LANES[lane];
+  const x = Math.max(20, Math.min(canvasWidth - 20, canvasWidth * (laneCenter + (Math.random() - .5) * .06)));
+  spawnBug(x, attackerSpawnY(profile, canvasHeight));
+}
+
+function deployAiBurstBug(profile) {
+  if (!aiBurstRemaining || poolLeft <= 0) {
+    aiBurstLanes = [];
+    aiBurstRemaining = 0;
+    return;
+  }
+  spawnAiAttackerBug(aiBurstLanes.shift(), profile);
+  aiBurstRemaining = aiBurstLanes.length;
+  if (aiBurstRemaining) {
+    aiBurstTimer = profile.burstDelay;
+  } else {
+    aiSpawnTimer = profile.spawnMin + Math.random() * (profile.spawnMax - profile.spawnMin);
+  }
+}
+
+function processAi(dt) {
+  if (mode === 'party' && room.channel) return;
+  const profile = difficultyProfile();
+  if (role === 'defender') {
+    if (aiBurstRemaining > 0) {
+      aiBurstTimer -= dt;
+      if (aiBurstTimer <= 0) deployAiBurstBug(profile);
+      return;
+    }
+    if (poolLeft <= 0) return;
+    aiSpawnTimer -= dt;
+    if (aiSpawnTimer <= 0) {
+      const stackable = bugs.filter(bug => bug.y + bug.r < safetyY() && bug.hp < profile.stackHpMax);
+      const target = mostUrgentBug(stackable);
+      if (target && Math.random() < profile.stackChance) {
+        const previousHp = target.hp;
+        target.hp = attackerStackHp(target.hp, profile);
+        const addedHp = target.hp - previousHp;
+        target.r = bugRadius(target.hp);
+        target.upgrade = .45;
+        addFloater(target.x, target.y - target.r - 5, `+${addedHp} HP`, '#ff8294');
+        rings.push({ x: target.x, y: target.y, radius: target.r, life: .42, color: '#ff2e4d' });
+        burst(target.x, target.y, '#ff2e4d', 8);
+        sound('upgrade');
+      }
+      const burstSize = Math.min(poolLeft, attackerBurstSize(profile));
+      if (burstSize === 1) {
+        aiBurstLanes = [aiLane];
+        aiLane = (aiLane + 1) % ATTACKER_LANES.length;
+      } else {
+        aiBurstLanes = attackerBurstLanes(aiBurstSide, burstSize);
+        aiBurstSide = aiBurstSide === 0 ? 2 : 0;
+        aiLane = (aiLane + burstSize) % ATTACKER_LANES.length;
+      }
+      aiBurstRemaining = burstSize;
+      deployAiBurstBug(profile);
+    }
+    return;
+  }
+
+  aiThinkTimer -= dt;
+  aiTarget = mostUrgentBug(bugs);
+  pointer.visible = Boolean(aiTarget);
+  if (aiTarget) {
+    const oldX = pointer.x;
+    const oldY = pointer.y;
+    pointer.x += (aiTarget.x - pointer.x) * Math.min(1, dt * profile.cursorSpeed);
+    pointer.y += (aiTarget.y - pointer.y) * Math.min(1, dt * profile.cursorSpeed);
+    pointer.vx = dt ? (pointer.x - oldX) / dt : 0;
+    pointer.vy = dt ? (pointer.y - oldY) / dt : 0;
+    if (Math.hypot(aiTarget.x - pointer.x, aiTarget.y - pointer.y) <= Math.max(12, aiTarget.r * .45) && aiThinkTimer <= 0) {
+      damageBug(aiTarget);
+      pointer.tap = .2;
+      aiThinkTimer = 1 / profile.tapsPerSecond;
+    }
+  } else {
+    pointer.vx = 0;
+    pointer.vy = 0;
+  }
+}
+
+function processDuelAi(dt) {
+  const profile = difficultyProfile();
+  const orbTarget = buffOrbs.find(orb => orb.aiWillContend && orb.aiReadyIn <= 0 && !orb.claimPending);
+  const targets = bugs.filter(bug => bug.team === 'blue').sort((a, b) => a.y - b.y);
+  const target = targets[0];
+  const pointerTarget = orbTarget || target;
+  duelAiPointer.visible = Boolean(pointerTarget);
+  if (pointerTarget) {
+    const oldX = duelAiPointer.x;
+    const oldY = duelAiPointer.y;
+    duelAiPointer.x += (pointerTarget.x - duelAiPointer.x) * Math.min(1, dt * profile.cursorSpeed);
+    duelAiPointer.y += (pointerTarget.y - duelAiPointer.y) * Math.min(1, dt * profile.cursorSpeed);
+    duelAiPointer.vx = dt ? (duelAiPointer.x - oldX) / dt : 0;
+    duelAiPointer.vy = dt ? (duelAiPointer.y - oldY) / dt : 0;
+    duelAiTapTimer -= dt;
+    const pointerDistance = Math.hypot(pointerTarget.x - duelAiPointer.x, pointerTarget.y - duelAiPointer.y);
+    if (orbTarget && pointerDistance <= orbTarget.radius + 5 && duelAiTapTimer <= 0) {
+      collectDuelBuffOrb(orbTarget, 'red');
+      duelAiPointer.tap = .2;
+      duelAiTapTimer = Math.max(.12, 1 / profile.tapsPerSecond);
+      duelLastAction.red = performance.now();
+    } else if (!orbTarget && target) {
+      const urgent = target.y <= canvasHeight * .42;
+      if (urgent && pointerDistance <= Math.max(12, target.r * .45) && duelAiTapTimer <= 0) {
+        damageDuelBug(target, 'red');
+        duelAiPointer.tap = .2;
+        duelAiTapTimer = 1 / profile.tapsPerSecond;
+        duelLastAction.red = performance.now();
+      }
+    }
+  } else {
+    duelAiPointer.vx = 0;
+    duelAiPointer.vy = 0;
+    duelAiTapTimer = Math.min(duelAiTapTimer, .15);
+  }
+
+  duelAiTimer -= dt;
+  if (duelAiTimer > 0) return;
+  const stackChance = difficulty === 'normal' ? .22 : difficulty === 'hard' ? .42 : .6;
+  const stackable = bugs.filter(bug => bug.team === 'red' && duelCanUpgrade(bug, 'red') && bug.hp < (difficulty === 'nightmare' ? 7 : difficulty === 'hard' ? 5 : 3));
+  if (stackable.length && Math.random() < stackChance) {
+    const targetBug = stackable.reduce((urgent, bug) => !urgent || bug.y > urgent.y ? bug : urgent, null);
+    upgradeDuelBug(targetBug, 'red');
+  } else {
+    const lanes = [.16, .5, .84];
+    const lane = lanes[duelAiLane++ % lanes.length];
+    spawnDuelBug('red', canvasWidth * (lane + (Math.random() - .5) * .08), 45 + Math.random() * Math.min(canvasHeight * .25, 115));
+  }
+  const intervals = { normal: [.86, 1.18], hard: [.58, .82], nightmare: [.38, .56] }[difficulty];
+  duelAiTimer = intervals[0] + Math.random() * (intervals[1] - intervals[0]);
+}
+
+function applyDuelSnapshot(message) {
+  if (!duel || !Array.isArray(message.bugs)) return;
+  const previousBlueScore = duel.scoreBlue;
+  const previousRedScore = duel.scoreRed;
+  const liveIds = new Set(message.bugs.map(snapshot => snapshot.id));
+  for (const snapshot of message.bugs) {
+    let bug = bugs.find(item => item.id === snapshot.id);
+    if (!bug) bug = createDuelBug(snapshot.team, snapshot.x * canvasWidth, snapshot.y * canvasHeight, snapshot.hp, snapshot.id);
+    bug.team = snapshot.team;
+    bug.x = snapshot.x * canvasWidth;
+    bug.y = snapshot.y * canvasHeight;
+    bug.hp = snapshot.hp;
+    bug.r = bugRadius(bug.hp);
+    bug.speed = snapshot.speed;
+    bug.baseSpeed = snapshot.baseSpeed;
+    bug.upgrades = snapshot.upgrades;
+    bug.vx = snapshot.vx;
+  }
+  bugs = bugs.filter(bug => liveIds.has(bug.id));
+  const orbSnapshots = Array.isArray(message.orbs) ? message.orbs : [];
+  const liveOrbIds = new Set(orbSnapshots.map(snapshot => snapshot.id));
+  for (const snapshot of orbSnapshots) {
+    let orb = buffOrbs.find(item => item.id === snapshot.id);
+    if (!orb) orb = { ...snapshot };
+    Object.assign(orb, snapshot, { x: snapshot.x * canvasWidth, y: snapshot.y * canvasHeight, radius: 22, claimPending: false });
+    if (!buffOrbs.includes(orb)) buffOrbs.push(orb);
+  }
+  buffOrbs = buffOrbs.filter(orb => liveOrbIds.has(orb.id));
+  duel.remaining = message.duel.remaining;
+  duel.overtime = message.duel.overtime;
+  duel.overtimeRemaining = message.duel.overtimeRemaining;
+  duel.scoreBlue = message.duel.scoreBlue;
+  duel.scoreRed = message.duel.scoreRed;
+  duel.buffs = message.duel.buffs;
+  if (duel.scoreBlue > previousBlueScore || duel.scoreRed > previousRedScore) {
+    const team = duel.scoreBlue > previousBlueScore ? 'blue' : 'red';
+    duelBreachFlash = { team, life: .32 };
+    addFloater(canvasWidth / 2, team === 'blue' ? 45 : canvasHeight - 45, '+1 BREACH POINT', team === 'blue' ? '#65e2ff' : '#ff8093');
+    sound('alarm');
+  }
+  if (message.flash?.life > duelBreachFlash.life) duelBreachFlash = { ...message.flash };
+  duelMidlineFlash = message.midlineFlash || 0;
+  duelSafety = message.safety;
+  arena.classList.toggle('duel-blue-danger', duelSafety.blue);
+  arena.classList.toggle('duel-red-danger', duelSafety.red);
+  if (duelSafety.blue || duelSafety.red) startSiren(); else stopSiren();
+  renderDuelHud();
+  updateHud();
+}
+
+function updateDuelGame(dt) {
+  if (duelParty && !room.isHost) {
+    duelMidlineFlash = Math.max(0, duelMidlineFlash - dt);
+    duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
+    renderDuelHud();
+    return;
+  }
+  if (duel.overtime) {
+    duel.overtimeRemaining -= dt;
+    if (duel.overtimeRemaining <= 0) {
+      finishDuel(resolveDuelClock(duel.scoreBlue, duel.scoreRed, true), 'timeout');
+      return;
+    }
+  } else {
+    duel.remaining -= dt;
+    if (duel.remaining <= 0) {
+      const result = resolveDuelClock(duel.scoreBlue, duel.scoreRed);
+      if (result === 'overtime') {
+        duel.overtime = true;
+        duel.overtimeRemaining = 10;
+        sound('upgrade');
+        addFloater(canvasWidth / 2, canvasHeight / 2, 'SUDDEN DEATH // 10 SECONDS', '#ffe4a0');
+      } else {
+        finishDuel(result, 'timeout');
+        return;
+      }
+    }
+  }
+  for (const team of ['blue', 'red']) {
+    for (const key of ['emp', 'overclock', 'turbo']) duel.buffs[team][key] = Math.max(0, duel.buffs[team][key] - dt);
+  }
+  duelBuffSpawnTimer -= dt;
+  for (const orb of buffOrbs) {
+    orb.life -= dt;
+    orb.aiReadyIn = Math.max(0, orb.aiReadyIn - dt);
+    orb.pulse += dt * 5;
+  }
+  buffOrbs = buffOrbs.filter(orb => orb.life > 0);
+  if (!buffOrbs.length && duelBuffSpawnTimer <= 0) {
+    spawnDuelBuffOrb();
+    duelBuffSpawnTimer = duelBuffSpawnInterval();
+  }
+  if (!duelParty) processDuelAi(dt);
+  for (const bug of [...bugs]) {
+    bug.pulse += dt * 4;
+    bug.upgrade = Math.max(0, bug.upgrade - dt);
+    bug.hit = Math.max(0, bug.hit - dt);
+    const enemy = bug.team === 'blue' ? 'red' : 'blue';
+    const empScale = duel.buffs[enemy].emp > 0 ? .4 : 1;
+    const turboScale = duel.buffs[bug.team].turbo > 0 ? 1.25 : 1;
+    const direction = bug.team === 'blue' ? -1 : 1;
+    bug.y += direction * bug.speed * empScale * turboScale * dt;
+    bug.x += bug.vx * dt;
+    bug.x = Math.max(bug.r + 5, Math.min(canvasWidth - bug.r - 5, bug.x));
+    const scored = bug.team === 'blue' ? bug.y - bug.r <= 18 : bug.y + bug.r >= canvasHeight - 18;
+    if (scored) {
+      scoreDuelBreach(bug.team, bug);
+      if (phase !== 'playing') break;
+    }
+  }
+  updateDuelSafety();
+  duelMidlineFlash = Math.max(0, duelMidlineFlash - dt);
+  duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
+  renderDuelHud();
+  if (duelParty && room.isHost) {
+    duelStateTimer -= dt;
+    if (duelStateTimer <= 0) broadcastDuelState();
+  }
+}
+
+function updateGame(dt) {
+  if (phase === 'intro') {
+    introTimer -= dt;
+    $('#roundEyebrow').textContent = isDuelMode()
+      ? `DUEL LINK // READY IN 00:0${Math.max(0, introTimer).toFixed(1)}`
+      : `INCOMING TRANSMISSION // 00:0${Math.max(0, introTimer).toFixed(1)}`;
+    if (introTimer <= 0) {
+      phase = 'playing';
+      roundOverlay.classList.add('hidden');
+      if (mode === 'party' && role === 'defender') $('#arenaHint').textContent = 'WAITING FOR ATTACKER INPUT';
+      updateHud();
+    }
+  } else if (phase === 'playing') {
+    if (isDuelMode()) {
+      updateDuelGame(dt);
+    } else {
+      elapsed += dt;
+      processAi(dt);
+      for (const bug of bugs) {
+        bug.pulse += dt * 4;
+        const remoteDefender = mode === 'party' && room.channel && role === 'defender';
+        if (!remoteDefender) {
+          bug.speed += difficultyProfile().pressureRamp * dt;
+          bug.y += bug.speed * dt;
+          bug.x += bug.vx * dt;
+          bug.x = Math.max(bug.r + 5, Math.min(canvasWidth - bug.r - 5, bug.x));
+        }
+        bug.upgrade = Math.max(0, bug.upgrade - dt);
+        bug.hit = Math.max(0, bug.hit - dt);
+        if (!remoteDefender && bug.y - bug.r > canvasHeight) {
+          if (role === 'defender') finishRound(false, 'breach');
+          else finishRound(true, 'breached');
+          break;
+        }
+      }
+      if (phase === 'playing' && mode === 'party' && room.channel && role === 'attacker') {
+        partyStateTimer -= dt;
+        if (partyStateTimer <= 0) {
+          sendParty({
+            type: 'state',
+            bugs: bugs.map(bug => ({ id: bug.id, x: bug.x / canvasWidth, y: bug.y / canvasHeight, hp: bug.hp })),
+            spawned,
+            poolLeft
+          });
+          partyStateTimer = .08;
+        }
+      }
+      const unsafe = bugs.some(bug => bug.y + bug.r >= safetyY());
+      if (unsafe !== safetyActive) {
+        safetyActive = unsafe;
+        arena.classList.toggle('safety-active', safetyActive);
+        $('#breachBadge').classList.toggle('visible', safetyActive);
+        if (safetyActive) startSiren(); else stopSiren();
+        updateHud();
+      }
+      if (role === 'defender') maybeDefenderWin();
+    }
+  }
+  for (const particle of particles) {
+    particle.x += particle.vx * dt;
+    particle.y += particle.vy * dt;
+    particle.vx *= Math.pow(.06, dt);
+    particle.vy *= Math.pow(.06, dt);
+    particle.life -= dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+  for (const floater of floaters) { floater.y -= 24 * dt; floater.life -= dt; }
+  floaters = floaters.filter(f => f.life > 0);
+  for (const ring of rings) { ring.radius += 58 * dt; ring.life -= dt; }
+  rings = rings.filter(r => r.life > 0);
+  pointer.tap = Math.max(0, pointer.tap - dt);
+  duelAiPointer.tap = Math.max(0, duelAiPointer.tap - dt);
+  shake = Math.max(0, shake - dt * 27);
+}
+
+function drawBackground(time) {
+  const gradient = ctx.createLinearGradient(0, 0, 0, canvasHeight);
+  gradient.addColorStop(0, '#0f1821');
+  gradient.addColorStop(.72, '#101820');
+  gradient.addColorStop(1, '#16181e');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  ctx.save();
+  ctx.strokeStyle = '#7b9ab00c';
+  ctx.lineWidth = 1;
+  const grid = 40;
+  for (let x = (time * .008) % grid; x < canvasWidth; x += grid) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvasHeight); ctx.stroke();
+  }
+  for (let y = 0; y < canvasHeight; y += grid) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
+  }
+  ctx.globalAlpha = .14;
+  ctx.fillStyle = '#00aeef';
+  for (let i = 0; i < 13; i++) {
+    const x = (i * 91 + time * (.012 + i % 3 * .004)) % canvasWidth;
+    const y = (i * 73 + 26) % Math.max(40, canvasHeight * .74);
+    ctx.fillRect(x, y, 2, 2);
+  }
+  ctx.restore();
+}
+
+function drawSafetyLine(time) {
+  const y = safetyY();
+  const danger = safetyActive && phase === 'playing';
+  const color = danger ? '#ff2e4d' : '#00aeef';
+  const pulse = .38 + Math.sin(time / 160) * .12;
+  ctx.save();
+  const shade = ctx.createLinearGradient(0, y, 0, canvasHeight);
+  shade.addColorStop(0, danger ? '#ff2e4d18' : '#00aeef12');
+  shade.addColorStop(1, danger ? '#ff2e4d08' : '#00aeef04');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, y, canvasWidth, canvasHeight - y);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = danger ? 19 : 13;
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = pulse + (danger ? .3 : 0);
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
+  ctx.globalAlpha = .3;
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, y - 5); ctx.lineTo(canvasWidth, y - 5); ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = .45;
+  ctx.fillStyle = color;
+  ctx.font = '8px "JetBrains Mono", monospace';
+  ctx.fillText('SAFETY LINE // DO NOT CROSS', 12, y - 10);
+  ctx.fillText('DEAD END', 12, canvasHeight - 13);
+  ctx.restore();
+}
+
+function drawDuelArena(time) {
+  const mid = canvasHeight / 2;
+  const redOnBottom = duelParty && duelSide === 'red';
+  const redSafety = canvasHeight * (redOnBottom ? .84 : .16);
+  const blueSafety = canvasHeight * (redOnBottom ? .16 : .84);
+  const pulse = .38 + Math.sin(time / 155) * .14;
+  ctx.save();
+  const upperWash = ctx.createLinearGradient(0, 0, 0, mid);
+  upperWash.addColorStop(0, redOnBottom ? '#00aeef12' : '#ff2e4d0d');
+  upperWash.addColorStop(1, redOnBottom ? '#00aeef03' : '#ff2e4d03');
+  ctx.fillStyle = upperWash; ctx.fillRect(0, 0, canvasWidth, mid);
+  const lowerWash = ctx.createLinearGradient(0, mid, 0, canvasHeight);
+  lowerWash.addColorStop(0, redOnBottom ? '#ff2e4d03' : '#00aeef03');
+  lowerWash.addColorStop(1, redOnBottom ? '#ff2e4d12' : '#00aeef12');
+  ctx.fillStyle = lowerWash; ctx.fillRect(0, mid, canvasWidth, canvasHeight - mid);
+
+  ctx.setLineDash([8, 8]);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = duelMidlineFlash > 0 ? '#ff8192' : '#c7d7e366';
+  ctx.shadowColor = duelMidlineFlash > 0 ? '#ff2e4d' : '#00aeef';
+  ctx.shadowBlur = duelMidlineFlash > 0 ? 20 : 8;
+  ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(canvasWidth, mid); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.shadowBlur = 0;
+  ctx.textAlign = 'center'; ctx.font = '8px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#d5e0e888'; ctx.fillText('MID-LINE // SPAWN BEHIND YOUR SIDE', canvasWidth / 2, mid - 7);
+
+  const drawLine = (y, color, label, active, shielded = false) => {
+    ctx.save();
+    if (shielded) color = '#8cff67';
+    ctx.shadowColor = color; ctx.shadowBlur = shielded ? 28 : active ? 23 : 12;
+    ctx.globalAlpha = shielded ? .96 : active ? .95 : pulse;
+    ctx.strokeStyle = color; ctx.lineWidth = shielded ? 3.5 : active ? 3 : 2;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
+    ctx.globalAlpha = .26; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, y + (y < mid ? 4 : -4)); ctx.lineTo(canvasWidth, y + (y < mid ? 4 : -4)); ctx.stroke();
+    ctx.shadowBlur = 0; ctx.globalAlpha = .78; ctx.textAlign = 'left';
+    ctx.fillStyle = color; ctx.font = '8px "JetBrains Mono", monospace';
+    ctx.fillText(label, 12, y + (y < mid ? -7 : 14));
+    ctx.restore();
+  };
+  drawLine(redSafety, '#ff2e4d', `${redOnBottom ? 'PLAYER' : 'RIVAL'} SAFETY LINE`, duelSafety.red);
+  drawLine(blueSafety, '#00aeef', `${redOnBottom ? 'RIVAL' : 'PLAYER'} SAFETY LINE`, duelSafety.blue);
+  const redShield = duel?.buffs.red.shield || 0;
+  const blueShield = duel?.buffs.blue.shield || 0;
+  drawLine(redOnBottom ? canvasHeight - 18 : 18, '#ff657a', `${redOnBottom ? 'PLAYER' : 'RIVAL'} CORE${redShield ? ` // SHIELD ${redShield}` : ''}`, duelSafety.red, redShield > 0);
+  drawLine(redOnBottom ? 18 : canvasHeight - 18, '#42cfff', `${redOnBottom ? 'RIVAL' : 'PLAYER'} CORE${blueShield ? ` // SHIELD ${blueShield}` : ''}`, duelSafety.blue, blueShield > 0);
+  if (duelBreachFlash.life > 0) {
+    ctx.globalAlpha = duelBreachFlash.life / .32 * .18;
+    ctx.fillStyle = duelBreachFlash.team === 'blue' ? '#00aeef' : '#ff2e4d';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  }
+  ctx.restore();
+}
+
+function drawBug(bug, time) {
+  const hpPower = Math.min(1, Math.max(0, (bug.hp - 1) / 10));
+  const radius = bug.r + Math.sin(bug.pulse) * 1.1;
+  const teamColor = bug.team === 'blue' ? '#00aeef' : bug.team === 'red' ? '#ff2e4d' : '#ff2e4d';
+  const brightColor = bug.team === 'blue' ? '#83f1ff' : '#ff95a4';
+  const glow = bug.hit > 0 ? '#fff1f4' : hpPower > .68 ? brightColor : teamColor;
+  const empSlowed = Boolean(isDuelMode() && duel && bug.team && duel.buffs[bug.team === 'blue' ? 'red' : 'blue'].emp > 0);
+  const turboActive = Boolean(isDuelMode() && duel && bug.team && duel.buffs[bug.team].turbo > 0);
+  ctx.save();
+  ctx.translate(bug.x, bug.y);
+  if (empSlowed) {
+    ctx.save();
+    ctx.globalAlpha = .68 + Math.sin(time / 95) * .16;
+    ctx.strokeStyle = '#9cf7ff'; ctx.lineWidth = 1.5; ctx.shadowColor = '#6defff'; ctx.shadowBlur = 14;
+    ctx.beginPath(); ctx.arc(0, 0, radius + 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 4; i++) {
+      const angle = time / 600 + i * Math.PI / 2;
+      ctx.beginPath(); ctx.moveTo(Math.cos(angle) * (radius + 7), Math.sin(angle) * (radius + 7));
+      ctx.lineTo(Math.cos(angle) * (radius + 11), Math.sin(angle) * (radius + 11)); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (bug.team) {
+    ctx.save();
+    const direction = bug.team === 'blue' ? 1 : -1;
+    const trailLength = 14 + (bug.upgrades || 0) * 3 + (turboActive ? 18 : 0);
+    ctx.globalAlpha = turboActive ? .72 : .25 + Math.min(.35, (bug.upgrades || 0) * .07);
+    ctx.strokeStyle = turboActive ? '#ff62bd' : teamColor; ctx.lineWidth = (turboActive ? 3 : 2) + Math.min(3, (bug.upgrades || 0) * .4);
+    ctx.shadowColor = turboActive ? '#ff8b38' : teamColor; ctx.shadowBlur = turboActive ? 17 : 12;
+    ctx.beginPath(); ctx.moveTo(-radius * .35, direction * radius * .4); ctx.lineTo(-radius * .35, direction * (radius + trailLength));
+    ctx.moveTo(radius * .35, direction * radius * .4); ctx.lineTo(radius * .35, direction * (radius + trailLength)); ctx.stroke();
+    if (turboActive) {
+      const streakOffset = (time / 65) % 12;
+      ctx.strokeStyle = '#ffbd55'; ctx.lineWidth = 1; ctx.globalAlpha = .88;
+      for (let i = 0; i < 3; i++) {
+        const streakY = direction * (radius + 4 + i * 7 + streakOffset);
+        ctx.beginPath(); ctx.moveTo(-radius * .8, streakY); ctx.lineTo(radius * .8, streakY + direction * 4); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = 14 + hpPower * 17 + (bug.upgrade > 0 ? 9 : 0);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = bug.hit > 0 ? '#fff' : hpPower > .68 ? brightColor : (bug.team ? teamColor : '#ff526d');
+  ctx.lineWidth = 2;
+  for (let side of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const yy = (i - 1) * radius * .55;
+      const leg = Math.sin(time / 75 + i * 1.8 + side) * 4;
+      ctx.beginPath(); ctx.moveTo(side * radius * .58, yy); ctx.lineTo(side * radius * .98 + leg, yy - 5); ctx.lineTo(side * radius * 1.28 + leg, yy + (i - 1) * 7); ctx.stroke();
+    }
+  }
+  ctx.beginPath(); ctx.moveTo(-5, -radius * .6); ctx.quadraticCurveTo(-15, -radius - 9, -10, -radius - 14); ctx.moveTo(5, -radius * .6); ctx.quadraticCurveTo(15, -radius - 9, 10, -radius - 14); ctx.stroke();
+  const bodyGradient = ctx.createRadialGradient(-radius * .3, -radius * .4, 2, 0, 0, radius);
+  bodyGradient.addColorStop(0, bug.hit > 0 ? '#fff' : hpPower > .68 ? brightColor : bug.team === 'blue' ? '#54dfff' : '#ff687c');
+  bodyGradient.addColorStop(.48, bug.team === 'blue' ? '#075170' : hpPower > .68 ? '#712454' : '#8c2539');
+  bodyGradient.addColorStop(1, bug.team === 'blue' ? '#101d2a' : '#251622');
+  ctx.fillStyle = bodyGradient;
+  ctx.beginPath(); ctx.ellipse(0, 0, radius * 1.04, radius * .83, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = glow;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.shadowBlur = 7;
+  ctx.fillStyle = '#fff4f4';
+  ctx.beginPath(); ctx.arc(-radius * .36, -radius * .18, Math.max(1.7, radius * .1), 0, Math.PI * 2); ctx.arc(radius * .36, -radius * .18, Math.max(1.7, radius * .1), 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  if (bug.hp > 1) {
+    ctx.fillStyle = '#170e17cc';
+    ctx.beginPath(); ctx.roundRect(-radius * .38, -radius * .12, radius * .76, radius * .58, 4); ctx.fill();
+  }
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${Math.max(12, Math.min(21, radius * .78))}px "JetBrains Mono", monospace`;
+  ctx.shadowColor = '#fff'; ctx.shadowBlur = 4;
+  ctx.fillText(String(bug.hp), 0, bug.hp > 1 ? radius * .18 : radius * .19);
+  ctx.restore();
+}
+
+function drawBuffOrb(orb) {
+  const buff = DUEL_BUFFS[orb.key];
+  if (!buff) return;
+  const color = '#f6d675';
+  const bright = '#fff2bd';
+  const radius = orb.radius + Math.sin(orb.pulse) * 2;
+  const progress = Math.max(0, Math.min(1, orb.life / orb.maxLife));
+  ctx.save();
+  ctx.translate(orb.x, orb.y);
+  ctx.globalAlpha = (orb.claimPending ? .32 : .45 + progress * .55);
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 18;
+  const gradient = ctx.createRadialGradient(-radius * .25, -radius * .3, 2, 0, 0, radius);
+  gradient.addColorStop(0, '#fff3c9');
+  gradient.addColorStop(.4, '#68552a');
+  gradient.addColorStop(1, '#1b202b');
+  ctx.fillStyle = gradient;
+  ctx.strokeStyle = bright;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = .9;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+  ctx.stroke();
+  ctx.strokeStyle = '#00aeef';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius + 9, Math.PI * .72, Math.PI * 1.28);
+  ctx.stroke();
+  ctx.strokeStyle = '#ff2e4d';
+  ctx.beginPath();
+  ctx.arc(0, 0, radius + 9, -Math.PI * .28, Math.PI * .28);
+  ctx.stroke();
+  ctx.fillStyle = '#f2fbff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${buff.short.length > 4 ? 7 : 9}px "JetBrains Mono", monospace`;
+  ctx.fillText(buff.short, 0, 0);
+  ctx.restore();
+}
+
+function drawCursor(cursor, cursorColor, cursorGlow, alpha = .9) {
+  if (!cursor.visible) return;
+  const x = cursor.x, y = cursor.y;
+  const rush = Math.min(1, Math.hypot(cursor.vx, cursor.vy) / 1400);
+  if (rush > .04) {
+    ctx.save();
+    ctx.globalAlpha = rush * .42;
+    ctx.strokeStyle = cursorColor;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = cursorGlow;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - cursor.vx * .022, y - cursor.vy * .022);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = cursorColor;
+  ctx.fillStyle = cursorColor;
+  ctx.shadowColor = cursorGlow; ctx.shadowBlur = 13;
+  ctx.beginPath(); ctx.arc(0, 0, 8 + cursor.tap * 42, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-5, -15); ctx.lineTo(1, 3); ctx.lineTo(5, -3); ctx.lineTo(10, 7); ctx.lineTo(13, 5); ctx.lineTo(8, -5); ctx.lineTo(16, -5); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#15232c'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.restore();
+}
+
+function drawPointer() {
+  if (phase !== 'playing') return;
+  if (isDuelMode()) {
+    drawCursor(pointer, '#8eeaff', '#00aeef', .92);
+    drawCursor(duelAiPointer, '#ff9cab', '#ff2e4d', .88);
+    return;
+  }
+  drawCursor(pointer, '#b9f1ff', '#00aeef', role === 'attacker' ? .75 : .9);
+}
+
+function render(time) {
+  if (!canvasWidth || !canvasHeight) resizeCanvas();
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
+  drawBackground(time);
+  if (isDuelMode()) drawDuelArena(time);
+  else drawSafetyLine(time);
+  for (const ring of rings) {
+    ctx.save(); ctx.globalAlpha = ring.life / .42; ctx.strokeStyle = ring.color; ctx.shadowColor = ring.color; ctx.shadowBlur = 12; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(ring.x, isDuelMode() ? viewY(ring.y) : ring.y, ring.radius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+  }
+  for (const bug of bugs) drawBug(isDuelMode() ? { ...bug, y: viewY(bug.y) } : bug, time);
+  for (const orb of buffOrbs) drawBuffOrb(isDuelMode() ? { ...orb, y: viewY(orb.y) } : orb);
+  for (const particle of particles) {
+    ctx.save(); ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife); ctx.fillStyle = particle.color; ctx.shadowColor = particle.color; ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(particle.x, isDuelMode() ? viewY(particle.y) : particle.y, particle.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  }
+  for (const floater of floaters) {
+    ctx.save(); ctx.globalAlpha = Math.max(0, floater.life / floater.maxLife); ctx.fillStyle = floater.color; ctx.textAlign = 'center'; ctx.font = '10px "JetBrains Mono", monospace'; ctx.shadowColor = floater.color; ctx.shadowBlur = 8; ctx.fillText(floater.text, floater.x, isDuelMode() ? viewY(floater.y) : floater.y); ctx.restore();
+  }
+  drawPointer();
+  ctx.restore();
+}
+
+function frame(time) {
+  const dt = Math.min(.035, Math.max(0, (time - lastFrame) / 1000 || 0));
+  lastFrame = time;
+  updateGame(dt);
+  render(time);
+  requestAnimationFrame(frame);
+}
+
+function sendParty(message) {
+  const packet = { ...message, sender: room.id };
+  if (room.transport === 'peer' && room.connection?.open) {
+    try { room.connection.send(packet); return; } catch { room.transport = 'broadcast'; }
+  }
+  if (room.channel) {
+    try { room.channel.postMessage(packet); return; } catch { /* The local fallback may have closed. */ }
+  }
+  if (room.connection?.open) {
+    try { room.connection.send(packet); } catch { /* The rival may have disconnected. */ }
+  }
+}
+
+function showPartyDisconnected() {
+  if (!duelParty || phase === 'menu' || phase === 'ended') {
+    $('#partyStatus').textContent = 'Rival disconnected. Create or join a room to reconnect.';
+    $('#joinStatus').textContent = 'Rival disconnected. Check the code and try again.';
+    return;
+  }
+  room.connected = false;
+  phase = 'ended';
+  stopSiren();
+  $('#roundEyebrow').textContent = 'PARTY LINK LOST';
+  $('#roundTitle').textContent = 'RIVAL DISCONNECTED';
+  $('#roundMessage').textContent = 'The other player left the match. Return to the menu to create or join another room.';
+  $('#roundResult').classList.add('hidden');
+  $('#roundActions').classList.remove('hidden');
+  $('#retryButton').classList.add('hidden');
+  $('#homeButton').textContent = 'RETURN TO MENU';
+  roundCard.className = 'round-card alert';
+  roundOverlay.classList.remove('hidden');
+}
+
+function receiveParty(message, transport = 'broadcast') {
+  if (!message || message.sender === room.id) return;
+  if (transport === 'peer') room.transport = 'peer';
+  if (message.type === 'hello' && room.isHost) {
+    if (transport === 'broadcast' && room.transport === 'peer') return;
+    if (room.connected && room.peer !== message.sender && transport !== 'peer') return;
+    if (transport === 'peer') room.transport = 'peer';
+    else if (!room.connection?.open) room.transport = 'broadcast';
+    room.connected = true;
+    room.peerError = null;
+    room.peer = message.sender;
+    clearInterval(room.helloTimer);
+    $('#partyStatus').textContent = 'Rival connected as Red. Ready to start Duel Blitz.';
+    $('#partyStart').classList.remove('hidden');
+    $('#partyAiStart').classList.add('hidden');
+    sendParty({ type: 'welcome', duelDuration: room.duelDuration, difficulty });
+  } else if (message.type === 'welcome' && !room.isHost) {
+    room.connected = true;
+    room.peerError = null;
+    room.peer = message.sender;
+    room.role = 'defender';
+    room.matchMode = 'duel';
+    room.duelDuration = [60, 90].includes(message.duelDuration) ? message.duelDuration : 60;
+    if (transport === 'peer' || !room.connection?.open) room.transport = transport;
+    if (DIFFICULTY_PROFILES[message.difficulty]) setDifficulty(message.difficulty);
+    clearInterval(room.helloTimer);
+    clearInterval(room.peerRetryTimer);
+    clearTimeout(room.connectTimeout);
+    $('#joinStatus').textContent = 'Connected as Red. Waiting for the host to start Duel Blitz.';
+    $('#joinStatus').style.color = '#53dca8';
+    toast('Party link established');
+  } else if (message.type === 'start' && !room.isHost && room.peer === message.sender) {
+    if (DIFFICULTY_PROFILES[message.difficulty]) setDifficulty(message.difficulty);
+    room.matchMode = 'duel';
+    room.duelDuration = [60, 90].includes(message.duelDuration) ? message.duelDuration : room.duelDuration;
+    if (phase !== 'playing' && phase !== 'intro') startGame('duel', true, true);
+  } else if (message.type === 'leave' && room.peer === message.sender) {
+    showPartyDisconnected();
+  } else if (message.type === 'duel-orb-claim' && room.isHost && room.peer === message.sender && isDuelMode()) {
+    const orb = buffOrbs.find(item => item.id === message.orbId);
+    if (orb) collectDuelBuffOrb(orb, 'red');
+    else broadcastDuelState();
+  } else if (message.type === 'duel-buff-pickup' && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    if (DUEL_BUFFS[message.key] && ['blue', 'red'].includes(message.team)) {
+      showDuelBuffPickup(message.team, message.key, message.x * canvasWidth, message.y * canvasHeight);
+    }
+  } else if (message.type === 'duel-action' && room.isHost && room.peer === message.sender && isDuelMode()) {
+    applyDuelAction('red', message.x * canvasWidth, message.y * canvasHeight);
+  } else if (message.type === 'duel-state' && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    applyDuelSnapshot(message);
+  } else if (message.type === 'duel-result' && !room.isHost && room.peer === message.sender && isDuelMode()) {
+    finishDuel(message.winner, message.reason, false, { scoreBlue: message.scoreBlue, scoreRed: message.scoreRed });
+  } else if (message.type === 'duel-restart-request' && room.isHost && room.peer === message.sender && isDuelMode() && phase === 'ended') {
+    startGame('duel', true);
+  }
+}
+
+function attachPartyConnection(connection) {
+  if (room.isHost && room.connection && room.connection !== connection) {
+    connection.close();
+    return;
+  }
+  room.connection = connection;
+  connection.on('open', () => {
+    if (room.connection !== connection) return;
+    room.transport = 'peer';
+    if (!room.isHost) sendParty({ type: 'hello' });
+  });
+  connection.on('data', message => receiveParty(message, 'peer'));
+  connection.on('close', () => {
+    if (room.connection !== connection) return;
+    room.connection = null;
+    if (room.connected) showPartyDisconnected();
+  });
+  connection.on('error', error => {
+    const diagnostic = logPartyPeerError(error, 'PeerJS data connection error');
+    const status = room.isHost ? $('#partyStatus') : $('#joinStatus');
+    status.textContent = `${formatPartyPeerError(diagnostic)} Same-device fallback remains available.`;
+    status.style.color = '#ff8797';
+    if (room.connection === connection && !room.connected) room.connection = null;
+  });
+}
+
+function openBroadcastChannel() {
+  if (!('BroadcastChannel' in window)) return;
+  try {
+    room.channel = new BroadcastChannel(`hh-cyber-party-${room.code}`);
+    room.channel.onmessage = event => receiveParty(event.data, 'broadcast');
+  } catch { room.channel = null; }
+}
+
+function connectToHostPeer() {
+  if (room.isHost || !room.peerClient || room.connection || room.connected) return;
+  try {
+    attachPartyConnection(room.peerClient.connect(partyPeerId(room.code), { reliable: true }));
+  } catch (error) {
+    room.connection = null;
+    const diagnostic = logPartyPeerError(error, 'PeerJS connect initialization error');
+    $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+    $('#joinStatus').style.color = '#ff8797';
+  }
+}
+
+function logPartyPeerError(error, source) {
+  const diagnostic = {
+    type: error?.type ?? 'unknown',
+    message: error?.message ?? String(error ?? 'No additional details provided.')
+  };
+  room.peerError = diagnostic;
+  console.error(`[Party] ${source}`, diagnostic);
+  return diagnostic;
+}
+
+function partyPeerErrorMessage(error) {
+  return formatPartyPeerError(error);
+}
+
+function startHostPeer() {
+  try {
+    const peer = new Peer(partyPeerId(room.code), peerOptions());
+    room.peerClient = peer;
+    peer.on('open', id => {
+      if (room.peerClient !== peer) return;
+      const state = room.connected ? 'Rival connected.' : 'Waiting for rival to join...';
+      $('#partyStatus').textContent = `Ready (ID: ${id}). ${state}`;
+      $('#partyStatus').style.color = '';
+    });
+    peer.on('connection', attachPartyConnection);
+    peer.on('error', error => {
+      if (room.peerClient !== peer) return;
+      const diagnostic = logPartyPeerError(error, 'Host PeerJS error');
+      $('#partyStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Same-device fallback remains available.`;
+      $('#partyStatus').style.color = '#ff8797';
+    });
+  } catch (error) {
+    room.peerClient = null;
+    const diagnostic = logPartyPeerError(error, 'Host PeerJS initialization error');
+    $('#partyStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Same-device fallback remains available.`;
+    $('#partyStatus').style.color = '#ff8797';
+  }
+}
+
+function startJoinPeer() {
+  try {
+    const peer = new Peer(undefined, peerOptions());
+    room.peerClient = peer;
+    peer.on('open', id => {
+      if (room.peerClient !== peer) return;
+      room.id = id;
+      connectToHostPeer();
+    });
+    peer.on('error', error => {
+      if (room.peerClient !== peer) return;
+      const diagnostic = logPartyPeerError(error, 'Joiner PeerJS error');
+      $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+      $('#joinStatus').style.color = '#ff8797';
+      if (!room.connected && error.type === 'peer-unavailable' && room.connection) {
+        room.connection.close();
+        room.connection = null;
+      }
+    });
+  } catch (error) {
+    room.peerClient = null;
+    const diagnostic = logPartyPeerError(error, 'Joiner PeerJS initialization error');
+    $('#joinStatus').textContent = `${partyPeerErrorMessage(diagnostic)} Checking for a same-device fallback...`;
+    $('#joinStatus').style.color = '#ff8797';
+  }
+}
+
+function closePartyChannel(notify = false) {
+  if (notify && room.connected) sendParty({ type: 'leave' });
+  room.connected = false;
+  clearInterval(room.helloTimer);
+  clearInterval(room.peerRetryTimer);
+  clearTimeout(room.connectTimeout);
+  if (room.channel) room.channel.close();
+  if (room.connection) room.connection.close();
+  if (room.peerClient) room.peerClient.destroy();
+  room.channel = null;
+  room.connection = null;
+  room.peerClient = null;
+  room.isHost = false;
+  room.peer = '';
+  room.id = '';
+  room.transport = 'broadcast';
+  room.code = '';
+  room.peerError = null;
+}
+
+function resetPartyModalView() {
+  $('#partyChoiceGrid').classList.remove('hidden');
+  $('#partyRoom').classList.add('hidden');
+  $('#joinForm').classList.add('hidden');
+  $('#partyStart').classList.add('hidden');
+  $('#partyAiStart').classList.remove('hidden');
+  $('#roomCode').textContent = '----';
+  $('#partyStatus').textContent = 'Waiting for rival to join...';
+  $('#partyStatus').style.color = '';
+  $('#joinStatus').textContent = 'Enter the four-character code shown by the host.';
+  $('#joinStatus').style.color = '';
+  $('#joinCode').value = '';
+}
+
+function leavePartySetup() {
+  closePartyChannel(true);
+  resetPartyModalView();
+}
+
+function createRoom() {
+  closePartyChannel();
+  room.matchMode = 'duel';
+  room.duelDuration = Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
+  room.code = normalizePartyCode(Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join(''));
+  room.role = 'attacker';
+  room.isHost = true;
+  room.id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  room.peer = '';
+  room.transport = 'broadcast';
+  openBroadcastChannel();
+  $('#roomCode').textContent = room.code;
+  $('#partyStatus').textContent = 'Connecting to signaling server...';
+  $('#partyStatus').style.color = '';
+  $('#partyChoiceGrid').classList.add('hidden');
+  $('#partyRoom').classList.remove('hidden');
+  $('#joinForm').classList.add('hidden');
+  $('#partyStart').classList.add('hidden');
+  $('#partyAiStart').classList.remove('hidden');
+  startHostPeer();
+}
+
+function joinRoom(code) {
+  closePartyChannel();
+  room.code = normalizePartyCode(code);
+  room.isHost = false;
+  room.role = 'defender';
+  room.matchMode = 'duel';
+  room.id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  room.peer = '';
+  room.transport = 'broadcast';
+  openBroadcastChannel();
+  $('#partyChoiceGrid').classList.add('hidden');
+  $('#joinForm').classList.remove('hidden');
+  $('#partyRoom').classList.add('hidden');
+  $('#joinStatus').textContent = 'Connecting to room...';
+  $('#joinStatus').style.color = '';
+  startJoinPeer();
+  room.helloTimer = setInterval(() => {
+    if (!room.connected) sendParty({ type: 'hello' });
+    else clearInterval(room.helloTimer);
+  }, 400);
+  room.peerRetryTimer = setInterval(connectToHostPeer, 900);
+  room.connectTimeout = setTimeout(() => {
+    if (room.connected) return;
+    clearInterval(room.helloTimer);
+    clearInterval(room.peerRetryTimer);
+    const previousError = room.peerError;
+    const timeoutError = { type: 'connection-timeout', message: 'No host responded within 10 seconds.' };
+    logPartyPeerError(timeoutError, 'Join connection timeout');
+    const message = previousError?.type === 'network' || previousError?.type === 'server-error'
+      ? `${partyPeerErrorMessage(previousError)} No local host responded.`
+      : partyPeerErrorMessage(timeoutError);
+    $('#joinStatus').textContent = message;
+    $('#joinStatus').style.color = '#ff8797';
+  }, 10000);
+}
+
+function showRanks() { renderRanks(); ranksDialog.showModal(); }
+function showParty() {
+  const activeHostRoom = Boolean(room.code && room.isHost);
+  const activeJoinRoom = Boolean(room.code && !room.isHost);
+  $('#partyChoiceGrid').classList.toggle('hidden', activeHostRoom || activeJoinRoom);
+  $('#partyRoom').classList.toggle('hidden', !activeHostRoom);
+  $('#joinForm').classList.toggle('hidden', !activeJoinRoom);
+  $('#partyStart').classList.toggle('hidden', !room.connected);
+  $('#partyAiStart').classList.toggle('hidden', activeHostRoom && room.connected);
+  if (activeHostRoom) $('#roomCode').textContent = room.code;
+  partyDialog.showModal();
+}
+
+document.querySelectorAll('[data-difficulty]').forEach(button => button.addEventListener('click', () => setDifficulty(button.dataset.difficulty)));
+document.querySelectorAll('[data-duel-duration]').forEach(button => button.addEventListener('click', () => {
+  document.querySelectorAll('[data-duel-duration]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+}));
+$('#startDuel').addEventListener('click', () => {
+  if (room.code) closePartyChannel(true);
+  startGame('duel');
+});
+$('#ranksOpen').addEventListener('click', showRanks);
+$('#rankDetails').addEventListener('click', showRanks);
+$('#menuRanks').addEventListener('click', showRanks);
+$('#partyOpen').addEventListener('click', showParty);
+$('#menuPartyOpen').addEventListener('click', showParty);
+$('#createParty').addEventListener('click', createRoom);
+$('#joinParty').addEventListener('click', () => {
+  $('#partyChoiceGrid').classList.add('hidden');
+  $('#joinForm').classList.remove('hidden');
+  $('#partyRoom').classList.add('hidden');
+  $('#joinCode').focus();
+});
+document.querySelectorAll('[data-party-back]').forEach(button => button.addEventListener('click', leavePartySetup));
+$('#joinForm').addEventListener('submit', event => {
+  event.preventDefault();
+  let code;
+  try { code = normalizePartyCode($('#joinCode').value); }
+  catch { $('#joinStatus').textContent = 'Room codes must be four letters or numbers.'; return; }
+  joinRoom(code);
+});
+$('#partyStart').addEventListener('click', () => startGame('duel', true));
+$('#partyAiStart').addEventListener('click', () => {
+  if (room.code) closePartyChannel();
+  if (partyDialog.open) partyDialog.close();
+  startGame('duel');
+});
+$('#copyCode').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(room.code); toast('Room code copied'); }
+  catch { $('#roomCode').focus?.(); toast(`Room code: ${room.code}`); }
+});
+$('#retryButton').addEventListener('click', () => {
+  if (duelParty && !room.isHost) { sendParty({ type: 'duel-restart-request' }); return; }
+  startGame('duel', duelParty);
+});
+$('#homeButton').addEventListener('click', () => {
+  if (room.code) closePartyChannel(true);
+  showMenu();
+});
+function toggleSound() {
+  muted = !muted;
+  $('#soundLabel').textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+  $('#menuSoundToggle').textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+  $('#soundIcon').textContent = muted ? '♪̸' : '♫';
+  $('#muteToggle').setAttribute('aria-label', muted ? 'Unmute sound' : 'Mute sound');
+  if (muted) stopSiren(); else if (safetyActive || (isDuelMode() && (duelSafety.blue || duelSafety.red))) startSiren();
+  if (!muted) sound('tap');
+}
+$('#muteToggle').addEventListener('click', toggleSound);
+$('#menuSoundToggle').addEventListener('click', toggleSound);
+
+document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => $(`#${button.dataset.close}`).close()));
+partyDialog.addEventListener('close', () => {
+  if (duelParty && phase !== 'menu') return;
+  closePartyChannel(true);
+  resetPartyModalView();
+});
+for (const dialog of [ranksDialog, partyDialog]) dialog.addEventListener('click', event => {
+  const rect = dialog.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+});
+canvas.addEventListener('pointermove', event => {
+  const rect = canvas.getBoundingClientRect();
+  pointer.x = event.clientX - rect.left;
+  pointer.y = event.clientY - rect.top;
+  pointer.visible = phase === 'playing' && role === 'attacker';
+});
+canvas.addEventListener('pointerleave', () => { if (role === 'attacker') pointer.visible = false; });
+canvas.addEventListener('pointerdown', event => {
+  event.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  handleArenaTap(event.clientX - rect.left, event.clientY - rect.top);
+}, { passive: false });
+window.addEventListener('resize', resizeCanvas);
+window.addEventListener('beforeunload', () => closePartyChannel(true));
+
+setDifficulty(difficulty);
+updateProfile();
+updateHud();
+resizeCanvas();
+requestAnimationFrame(frame);
