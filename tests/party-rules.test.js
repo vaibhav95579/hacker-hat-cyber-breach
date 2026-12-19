@@ -5,9 +5,11 @@ import {
   mirrorPartyY,
   normalizePartyCode,
   PARTY_CONNECT_TIMEOUT_MS,
+  PARTY_SNAPSHOT_INTERVAL_MS,
   partyPeerConnectOptions,
   partyPeerId,
-  partyPeerOptions
+  partyPeerOptions,
+  reconcilePartyPosition
 } from '../src/party-rules.js';
 
 test('party codes map to deterministic, normalized PeerJS host ids', () => {
@@ -36,6 +38,13 @@ test('PeerJS uses secure signaling, public STUN/TURN relays, and JSON data conne
   });
   assert.deepEqual(partyPeerConnectOptions(), { reliable: true, serialization: 'json' });
   assert.equal(PARTY_CONNECT_TIMEOUT_MS, 15000);
+  assert.equal(PARTY_SNAPSHOT_INTERVAL_MS, 90);
+});
+
+test('party position reconciliation blends corrections instead of snapping', () => {
+  assert.equal(reconcilePartyPosition(100, 120, .25), 105);
+  assert.equal(reconcilePartyPosition(100, 120, 1), 120);
+  assert.equal(reconcilePartyPosition(100, 120, 0), 100);
 });
 
 test('PeerJS diagnostics preserve the exact error type and message', () => {

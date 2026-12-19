@@ -1,4 +1,10 @@
 export const PARTY_CONNECT_TIMEOUT_MS = 15000;
+export const PARTY_SNAPSHOT_INTERVAL_MS = 90;
+
+export function reconcilePartyPosition(current, target, amount) {
+  const progress = Math.max(0, Math.min(1, amount));
+  return current + (target - current) * progress;
+}
 
 export function partyPeerOptions() {
   return {
