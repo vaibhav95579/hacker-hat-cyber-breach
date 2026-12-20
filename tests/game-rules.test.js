@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ATTACKER_LANES,
+  BREACH_SKINS,
+  BUG_SKINS,
   DIFFICULTY_PROFILES,
   attackerBurstLanes,
   attackerBurstSize,
@@ -11,6 +13,7 @@ import {
   canvasPixelRatio,
   canvasPointFromClient,
   clampFrameDelta,
+  createSkinLoadout,
   duelBuffAiContendChance,
   duelBuffAiReactionDelay,
   duelBuffAiShouldContend,
@@ -26,6 +29,32 @@ import {
   safetySirenShouldPlay,
   tutorialProgress
 } from '../src/game-rules.js';
+
+test('skin catalogs include all requested styles and HATS unlock thresholds', () => {
+  assert.deepEqual(BUG_SKINS.map(({ id, cost }) => [id, cost]), [
+    ['neon', 0], ['matrix', 50], ['ghost', 150], ['inferno', 300], ['void', 500]
+  ]);
+  assert.deepEqual(BREACH_SKINS.map(({ id, cost }) => [id, cost]), [
+    ['pulse', 0], ['glitch', 100], ['emp', 200], ['binary', 350], ['overdrive', 500]
+  ]);
+});
+
+test('skin loadout auto-unlocks from lifetime HATS without changing the rank balance', () => {
+  const starter = createSkinLoadout({}, 49);
+  assert.deepEqual(starter.unlockedBugSkins, ['neon']);
+  assert.equal(starter.hatsEarned, 49);
+
+  const earned = createSkinLoadout(starter, 500);
+  assert.deepEqual(earned.unlockedBugSkins, ['neon', 'matrix', 'ghost', 'inferno', 'void']);
+  assert.deepEqual(earned.unlockedBreachSkins, ['pulse', 'glitch', 'emp', 'binary', 'overdrive']);
+
+  const equipped = createSkinLoadout({ ...earned, bugSkinId: 'void', breachSkinId: 'binary' }, 500);
+  assert.equal(equipped.bugSkinId, 'void');
+  assert.equal(equipped.breachSkinId, 'binary');
+  const safe = createSkinLoadout({ ...starter, bugSkinId: 'void', breachSkinId: 'unknown' }, 49);
+  assert.equal(safe.bugSkinId, 'neon');
+  assert.equal(safe.breachSkinId, 'pulse');
+});
 
 test('AI tap cadence matches the selected difficulty', () => {
   assert.equal(DIFFICULTY_PROFILES.normal.tapsPerSecond, 1.8);

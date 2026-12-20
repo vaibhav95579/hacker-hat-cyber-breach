@@ -1,6 +1,8 @@
 import Peer from 'peerjs';
 import {
   ATTACKER_LANES,
+  BREACH_SKINS,
+  BUG_SKINS,
   DIFFICULTY_PROFILES,
   attackerBurstLanes,
   attackerBurstSize,
@@ -10,6 +12,7 @@ import {
   canvasPixelRatio,
   canvasPointFromClient,
   clampFrameDelta,
+  createSkinLoadout,
   duelBuffAiShouldContend,
   duelBuffAiReactionDelay,
   duelBuffSpawnInterval,
@@ -45,6 +48,8 @@ const $ = selector => document.querySelector(selector);
 const canvas = $('#gameCanvas');
 const ctx = canvas.getContext('2d');
 const coarsePointerQuery = window.matchMedia?.('(pointer: coarse)');
+const bugSkinsById = new Map(BUG_SKINS.map(skin => [skin.id, skin]));
+const breachSkinsById = new Map(BREACH_SKINS.map(skin => [skin.id, skin]));
 const arena = $('#arenaFrame');
 const gameLayout = $('.game-layout');
 const menuOverlay = $('#menuOverlay');
@@ -81,8 +86,43 @@ function readNumber(key, fallback = 0) {
   } catch { return fallback; }
 }
 
+function readSkinProgress() {
+  try { return JSON.parse(localStorage.getItem('hh-cyber-skins') || 'null'); }
+  catch { return null; }
+}
+
+function persistSkinLoadout() {
+  try { localStorage.setItem('hh-cyber-skins', JSON.stringify(skinLoadout)); }
+  catch { /* Skins remain equipped for this session when storage is unavailable. */ }
+}
+
+function equippedSkinSnapshot() {
+  return { bugSkinId: skinLoadout.bugSkinId, breachSkinId: skinLoadout.breachSkinId };
+}
+
+function normalizeRemoteLoadout(snapshot) {
+  if (!snapshot) return null;
+  return {
+    bugSkinId: BUG_SKINS.some(skin => skin.id === snapshot.bugSkinId) ? snapshot.bugSkinId : 'neon',
+    breachSkinId: BREACH_SKINS.some(skin => skin.id === snapshot.breachSkinId) ? snapshot.breachSkinId : 'pulse'
+  };
+}
+
+function normalizeTeamSkinMap(skins) {
+  const blue = normalizeRemoteLoadout(skins?.blue);
+  const red = normalizeRemoteLoadout(skins?.red);
+  return blue && red ? { blue, red } : null;
+}
+
+function teamLoadoutMap() {
+  const own = equippedSkinSnapshot();
+  const rival = duelParty ? normalizeRemoteLoadout(room.remoteLoadout) || { bugSkinId: 'neon', breachSkinId: 'pulse' } : { bugSkinId: 'neon', breachSkinId: 'pulse' };
+  return duelSide === 'blue' ? { blue: own, red: rival } : { blue: rival, red: own };
+}
+
 let rep = readNumber('hh-cyber-rep');
 let highScore = readNumber('hh-cyber-highscore');
+let skinLoadout = createSkinLoadout(readSkinProgress(), rep);
 let difficulty = 'normal';
 try {
   const savedDifficulty = localStorage.getItem('hh-cyber-difficulty');
@@ -129,6 +169,7 @@ let tutorialSafetyCrossed = false;
 let tutorialSafetyAlertDone = false;
 let bugs = [];
 let particles = [];
+let breachEffects = [];
 let floaters = [];
 let rings = [];
 let score = 0;
@@ -154,7 +195,8 @@ let room = {
   peerClient: null, connection: null, motionConnection: null, motionConnecting: false,
   transport: 'broadcast', peerRetryTimer: null, connectTimeout: null, peerError: null, pingTimer: null,
   pingSequence: 0, pendingPings: new Map(),
-  peerStates: { ice: 'n/a', connection: 'n/a', data: 'n/a' }
+  peerStates: { ice: 'n/a', connection: 'n/a', data: 'n/a' },
+  remoteLoadout: { bugSkinId: 'neon', breachSkinId: 'pulse' }
 };
 let aiLane = 0;
 let aiBurstSide = 0;
@@ -237,6 +279,21 @@ function hatSvg(index, extraClass = '') {
   return `<svg class="hat-svg ${extraClass}" viewBox="0 0 64 48" aria-hidden="true" style="--hat-color:${rank.color};--hat-glow:${rank.glow};--hat-edge:${edge}"><path class="hat-crown" d="M10 28C11 14 19 7 32 7s21 7 22 21H10Z"/>${split}<path class="hat-brim" d="M5 31h54c-2 7-11 11-27 11S7 38 5 31Z"/><path class="hat-glow-stroke" d="M11 29h42M7 32c6 5 14 7 25 7s19-2 25-7"/></svg>`;
 }
 
+function renderSkinCards(skins, category, unlockedIds, equippedId) {
+  return skins.map(skin => {
+    const unlocked = unlockedIds.includes(skin.id);
+    const equipped = equippedId === skin.id;
+    const action = !unlocked ? `EARN ${skin.cost} HATS` : equipped ? 'EQUIPPED' : 'EQUIP';
+    return `<article class="skin-card ${equipped ? 'is-equipped' : ''}" style="--skin-accent:${skin.accent}"><strong class="skin-card-name">${skin.name}</strong><button class="skin-card-action" type="button" data-skin-category="${category}" data-skin-id="${skin.id}" ${!unlocked || equipped ? 'disabled' : ''} aria-pressed="${equipped}">${action}</button></article>`;
+  }).join('');
+}
+
+function renderSkinLoadout() {
+  $('#skinBalance').textContent = `HATS ${rep} · LIFETIME ${skinLoadout.hatsEarned}`;
+  $('#bugSkinOptions').innerHTML = renderSkinCards(BUG_SKINS, 'bug', skinLoadout.unlockedBugSkins, skinLoadout.bugSkinId);
+  $('#breachSkinOptions').innerHTML = renderSkinCards(BREACH_SKINS, 'breach', skinLoadout.unlockedBreachSkins, skinLoadout.breachSkinId);
+}
+
 function updateProfile() {
   const rankIndex = rankFor();
   const rank = rankData[rankIndex];
@@ -251,6 +308,7 @@ function updateProfile() {
   $('#rankProgressLabel').textContent = next ? `${rep} / ${next.min} HATS` : `${rep} HATS · MAX RANK`;
   $('#highScore').textContent = String(highScore).padStart(6, '0');
   renderRanks();
+  renderSkinLoadout();
 }
 
 function setRankDrawerOpen(open, restoreFocus = false) {
@@ -279,6 +337,7 @@ function saveProgress() {
     localStorage.setItem('hh-cyber-rep', String(rep));
     localStorage.setItem('hh-cyber-highscore', String(highScore));
   } catch { /* Storage can be unavailable in private browsing. */ }
+  persistSkinLoadout();
   updateProfile();
 }
 
@@ -487,10 +546,12 @@ function startGame(selectedMode, isParty = false, remoteStart = false, isTutoria
   duelSide = duelParty && !room.isHost ? 'red' : 'blue';
   duelDuration = tutorialMode ? 0 : duelParty ? room.duelDuration : Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
   duel = createDuelState(duelDuration);
+  duel.skins = teamLoadoutMap();
   phase = tutorialMode ? 'playing' : 'intro';
   bugs = [];
   buffOrbs = [];
   particles = [];
+  breachEffects = [];
   floaters = [];
   rings = [];
   tapRipple.life = 0;
@@ -540,7 +601,7 @@ function startGame(selectedMode, isParty = false, remoteStart = false, isTutoria
     openIntro();
   }
   if (duelParty && !remoteStart && room.connected) {
-    sendParty({ type: 'start', difficulty, matchMode: 'duel', duelDuration });
+    sendParty({ type: 'start', difficulty, matchMode: 'duel', duelDuration, skins: duel.skins });
   }
   if (isParty && partyDialog.open) partyDialog.close();
 }
@@ -562,6 +623,7 @@ function showMenu() {
   bugs = [];
   buffOrbs = [];
   particles = [];
+  breachEffects = [];
   floaters = [];
   rings = [];
   score = 0;
@@ -829,6 +891,32 @@ function serializeDuelBug(bug) {
   };
 }
 
+function spawnBreachEffect(team, x, y) {
+  if (breachEffects.length >= (coarsePointerQuery?.matches ? 4 : 8)) breachEffects.shift();
+  const loadout = duel?.skins?.[team] || (team === duelSide ? equippedSkinSnapshot() : { breachSkinId: 'pulse' });
+  const skin = breachSkinsById.get(loadout.breachSkinId) || breachSkinsById.get('pulse');
+  const duration = skin.effect === 'overdrive' ? .34 : .68;
+  const effect = {
+    kind: skin.effect, x, y, life: duration, maxLife: duration,
+    color: team === 'blue' ? '#69eaff' : '#ff7288'
+  };
+  if (effect.kind === 'glitch') {
+    effect.shards = Array.from({ length: 6 }, () => ({
+      x: (Math.random() - .5) * 18, y: (Math.random() - .5) * 14,
+      vx: (Math.random() - .5) * 100, vy: -25 - Math.random() * 70,
+      size: 2 + Math.random() * 3
+    }));
+  } else if (effect.kind === 'binary') {
+    effect.bits = Array.from({ length: 5 }, (_, index) => ({
+      x: (index - 2) * 8 + (Math.random() - .5) * 4,
+      y: Math.random() * 8,
+      vy: -28 - Math.random() * 34,
+      value: Math.random() < .5 ? '0' : '1'
+    }));
+  }
+  breachEffects.push(effect);
+}
+
 function showDuelBuffPickup(team, key, x, y) {
   const buff = DUEL_BUFFS[key];
   if (!buff || !duel) return;
@@ -1092,6 +1180,7 @@ function finishDuel(winner, reason, broadcastResult = true, finalScores = null) 
   const previousRep = rep;
   rep = Math.max(0, rep + calculatedReward);
   const reward = rep - previousRep;
+  if (reward > 0) skinLoadout = createSkinLoadout(skinLoadout, skinLoadout.hatsEarned + reward);
   const currentRank = rankFor(rep);
   highScore = Math.max(highScore, playerScore);
   saveProgress();
@@ -1123,6 +1212,7 @@ function scoreDuelBreach(team, bug) {
       bugs = bugs.filter(item => item.id !== bug.id);
       addFloater(canvasWidth / 2, 35, '+1 BREACH POINT', '#65e2ff');
       burst(canvasWidth / 2, 35, '#00aeef', 18);
+      spawnBreachEffect(team, bug.x, 35);
       sound('alarm');
       updateHud();
       advanceTutorial('score');
@@ -1140,7 +1230,7 @@ function scoreDuelBreach(team, bug) {
     broadcastDuelEvent({
       type: 'duel-score', scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed,
       remaining: duel.remaining, overtime: duel.overtime, overtimeRemaining: duel.overtimeRemaining,
-      buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id, blocked: true
+      buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id, x: bug.x / canvasWidth, blocked: true
     });
     updateHud();
     return;
@@ -1150,13 +1240,15 @@ function scoreDuelBreach(team, bug) {
   duelBreachFlash = { team, life: .32 };
   addFloater(bug.x, coreY, '+1 BREACH POINT', team === 'blue' ? '#65e2ff' : '#ff8093');
   burst(bug.x, coreY, team === 'blue' ? '#00aeef' : '#ff2e4d', 18);
+  spawnBreachEffect(team, bug.x, coreY);
   sound('alarm');
   bugs = bugs.filter(item => item.id !== bug.id);
   shake = Math.max(shake, 7);
   broadcastDuelEvent({
     type: 'duel-score', scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed,
     remaining: duel.remaining, overtime: duel.overtime, overtimeRemaining: duel.overtimeRemaining,
-    buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id, flash: { ...duelBreachFlash }
+    buffs: { blue: { ...duel.buffs.blue }, red: { ...duel.buffs.red } }, team, bugId: bug.id,
+    x: bug.x / canvasWidth, flash: { ...duelBreachFlash }
   });
   updateHud();
   if (duel.overtime) finishDuel(team, 'sudden-death');
@@ -1498,6 +1590,7 @@ function applyDuelEvent(message) {
     if (message.flash) duelBreachFlash = { ...message.flash };
     const y = message.team === 'blue' ? 45 : canvasHeight - 45;
     addFloater(canvasWidth / 2, y, message.blocked ? 'FIREWALL BLOCK' : '+1 BREACH POINT', message.team === 'blue' ? '#65e2ff' : '#ff8093');
+    if (!message.blocked && message.team) spawnBreachEffect(message.team, (message.x ?? .5) * canvasWidth, message.team === 'blue' ? 18 : canvasHeight - 18);
     sound(message.blocked ? 'tap' : 'alarm');
   } else if (message.type === 'duel-clock') {
     duel.remaining = message.remaining;
@@ -1712,6 +1805,19 @@ function updateGame(dt) {
   floaters = floaters.filter(f => f.life > 0);
   for (const ring of rings) { ring.radius += 58 * dt; ring.life -= dt; }
   rings = rings.filter(r => r.life > 0);
+  for (const effect of breachEffects) {
+    effect.life -= dt;
+    if (effect.shards) for (const shard of effect.shards) {
+      shard.x += shard.vx * dt;
+      shard.y += shard.vy * dt;
+      shard.vy += 42 * dt;
+    }
+    if (effect.bits) for (const bit of effect.bits) {
+      bit.y += bit.vy * dt;
+      bit.vy *= Math.pow(.35, dt);
+    }
+  }
+  breachEffects = breachEffects.filter(effect => effect.life > 0);
   pointer.tap = Math.max(0, pointer.tap - dt);
   duelAiPointer.tap = Math.max(0, duelAiPointer.tap - dt);
   tapRipple.life = Math.max(0, tapRipple.life - dt);
@@ -1830,8 +1936,12 @@ function drawDuelArena(time) {
 function drawBug(bug, time, drawY = bug.y) {
   const hpPower = Math.min(1, Math.max(0, (bug.hp - 1) / 10));
   const radius = bug.r + Math.sin(bug.pulse) * 1.1;
-  const teamColor = bug.team === 'blue' ? '#00aeef' : bug.team === 'red' ? '#ff2e4d' : '#ff2e4d';
-  const brightColor = bug.team === 'blue' ? '#83f1ff' : '#ff95a4';
+  const teamKey = bug.team === 'blue' ? 'blue' : 'red';
+  const skinId = duel?.skins?.[teamKey]?.bugSkinId || (teamKey === duelSide ? skinLoadout.bugSkinId : 'neon');
+  const skin = bugSkinsById.get(skinId) || bugSkinsById.get('neon');
+  const palette = skin.palette[teamKey];
+  const teamColor = palette.outline;
+  const brightColor = palette.bright;
   const glow = bug.hit > 0 ? '#fff1f4' : hpPower > .68 ? brightColor : teamColor;
   const enableGlow = !coarsePointerQuery?.matches && bugs.length < 24;
   const empSlowed = Boolean(isDuelMode() && duel && bug.team && duel.buffs[bug.team === 'blue' ? 'red' : 'blue'].emp > 0);
@@ -1857,7 +1967,7 @@ function drawBug(bug, time, drawY = bug.y) {
     const direction = bug.team === 'blue' ? 1 : -1;
     const trailLength = 14 + (bug.upgrades || 0) * 3 + (turboActive ? 18 : 0);
     ctx.globalAlpha = turboActive ? .72 : .25 + Math.min(.35, (bug.upgrades || 0) * .07);
-    ctx.strokeStyle = turboActive ? '#ff62bd' : teamColor; ctx.lineWidth = (turboActive ? 3 : 2) + Math.min(3, (bug.upgrades || 0) * .4);
+    ctx.strokeStyle = turboActive ? '#ff62bd' : palette.trail; ctx.lineWidth = (turboActive ? 3 : 2) + Math.min(3, (bug.upgrades || 0) * .4);
     if (enableGlow) { ctx.shadowColor = turboActive ? '#ff8b38' : teamColor; ctx.shadowBlur = turboActive ? 17 : 12; }
     ctx.beginPath(); ctx.moveTo(-radius * .35, direction * radius * .4); ctx.lineTo(-radius * .35, direction * (radius + trailLength));
     ctx.moveTo(radius * .35, direction * radius * .4); ctx.lineTo(radius * .35, direction * (radius + trailLength)); ctx.stroke();
@@ -1886,7 +1996,7 @@ function drawBug(bug, time, drawY = bug.y) {
     }
   }
   ctx.beginPath(); ctx.moveTo(-5, -radius * .6); ctx.quadraticCurveTo(-15, -radius - 9, -10, -radius - 14); ctx.moveTo(5, -radius * .6); ctx.quadraticCurveTo(15, -radius - 9, 10, -radius - 14); ctx.stroke();
-  ctx.fillStyle = bug.hit > 0 ? '#dffaff' : bug.team === 'blue' ? '#075170' : hpPower > .68 ? '#712454' : '#8c2539';
+  ctx.fillStyle = bug.hit > 0 ? '#dffaff' : palette.core;
   ctx.beginPath(); ctx.ellipse(0, 0, radius * 1.04, radius * .83, 0, 0, Math.PI * 2); ctx.fill();
   ctx.globalAlpha = .24;
   ctx.fillStyle = brightColor;
@@ -1982,6 +2092,48 @@ function drawCursor(cursor, cursorColor, cursorGlow, alpha = .9) {
   ctx.restore();
 }
 
+function drawBreachEffects() {
+  for (const effect of breachEffects) {
+    const progress = 1 - effect.life / effect.maxLife;
+    const alpha = Math.max(0, effect.life / effect.maxLife);
+    const screenY = viewY(effect.y);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (effect.kind === 'pulse' || effect.kind === 'emp') {
+      ctx.strokeStyle = effect.kind === 'emp' ? '#78f0ff' : effect.color;
+      ctx.lineWidth = effect.kind === 'emp' ? 2.5 : 2;
+      ctx.beginPath();
+      ctx.arc(effect.x, screenY, 10 + progress * (effect.kind === 'emp' ? 62 : 46), 0, Math.PI * 2);
+      ctx.stroke();
+      if (effect.kind === 'emp') {
+        ctx.globalAlpha = alpha * .62;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(effect.x, screenY, 7 + progress * 43, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (effect.kind === 'glitch') {
+      for (let index = 0; index < effect.shards.length; index++) {
+        const shard = effect.shards[index];
+        ctx.fillStyle = index % 2 ? '#ff5d83' : '#9af7ff';
+        ctx.fillRect(effect.x + shard.x, screenY + shard.y, shard.size, shard.size);
+      }
+    } else if (effect.kind === 'binary') {
+      ctx.fillStyle = '#42f58d';
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      for (const bit of effect.bits) ctx.fillText(bit.value, effect.x + bit.x, viewY(effect.y + bit.y));
+    } else if (effect.kind === 'overdrive') {
+      ctx.fillStyle = '#c24cff';
+      ctx.fillRect(effect.x - 7, 0, 14, canvasHeight);
+      ctx.globalAlpha = alpha * .28;
+      ctx.fillStyle = '#ff4f8d';
+      ctx.fillRect(effect.x - 17, 0, 34, canvasHeight);
+    }
+    ctx.restore();
+  }
+}
+
 function drawPointer() {
   if (phase !== 'playing') return;
   if (isDuelMode()) {
@@ -2017,6 +2169,7 @@ function render(time) {
     ctx.beginPath(); ctx.arc(ring.x, duelMode ? viewY(ring.y) : ring.y, ring.radius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
   }
   for (const bug of bugs) drawBug(bug, time, duelMode ? viewY(bug.y) : bug.y);
+  if (duelMode) drawBreachEffects();
   for (const orb of buffOrbs) drawBuffOrb(orb, duelMode ? viewY(orb.y) : orb.y);
   for (const particle of particles) {
     ctx.save(); ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife); ctx.fillStyle = particle.color;
@@ -2117,6 +2270,7 @@ function receiveParty(message, transport = 'broadcast') {
   if (message.type === 'host-ack' && !room.isHost) {
     clearJoinConnectTimeout();
     room.duelDuration = [60, 90].includes(message.timerDuration) ? message.timerDuration : room.duelDuration;
+    room.remoteLoadout = normalizeRemoteLoadout(message.loadout) || room.remoteLoadout;
     $('#joinStatus').textContent = 'Host reached. Syncing room settings...';
     $('#joinStatus').style.color = '#53dca8';
   } else if (message.type === 'hello' && room.isHost) {
@@ -2124,6 +2278,7 @@ function receiveParty(message, transport = 'broadcast') {
     if (room.connected && room.peer !== message.sender && transport !== 'peer') return;
     if (transport === 'peer') room.transport = 'peer';
     else if (!room.connection?.open) room.transport = 'broadcast';
+    room.remoteLoadout = normalizeRemoteLoadout(message.loadout) || room.remoteLoadout;
     room.connected = true;
     room.peerError = null;
     room.peer = message.sender;
@@ -2131,9 +2286,10 @@ function receiveParty(message, transport = 'broadcast') {
     $('#partyStatus').textContent = 'Rival connected as Red. Ready to start Duel Blitz.';
     $('#partyStart').classList.remove('hidden');
     $('#partyAiStart').classList.add('hidden');
-    sendParty({ type: 'welcome', duelDuration: room.duelDuration, difficulty });
+    sendParty({ type: 'welcome', duelDuration: room.duelDuration, difficulty, loadout: equippedSkinSnapshot() });
     startPartyPing();
   } else if (message.type === 'welcome' && !room.isHost) {
+    room.remoteLoadout = normalizeRemoteLoadout(message.loadout) || room.remoteLoadout;
     room.connected = true;
     room.peerError = null;
     room.peer = message.sender;
@@ -2161,7 +2317,11 @@ function receiveParty(message, transport = 'broadcast') {
     if (DIFFICULTY_PROFILES[message.difficulty]) setDifficulty(message.difficulty);
     room.matchMode = 'duel';
     room.duelDuration = [60, 90].includes(message.duelDuration) ? message.duelDuration : room.duelDuration;
-    if (phase !== 'playing' && phase !== 'intro') startGame('duel', true, true);
+    if (phase !== 'playing' && phase !== 'intro') {
+      startGame('duel', true, true);
+      const synchronizedSkins = normalizeTeamSkinMap(message.skins);
+      if (duel && synchronizedSkins) duel.skins = synchronizedSkins;
+    }
   } else if (message.type === 'leave' && room.peer === message.sender) {
     showPartyDisconnected();
   } else if (message.type === 'duel-action' && room.isHost && room.peer === message.sender && isDuelMode()) {
@@ -2216,10 +2376,10 @@ function attachPartyConnection(connection) {
     partyConnectionStates(connection);
     room.transport = 'peer';
     if (room.isHost) {
-      sendParty({ type: 'host-ack', timerDuration: room.duelDuration });
+      sendParty({ type: 'host-ack', timerDuration: room.duelDuration, loadout: equippedSkinSnapshot() });
     } else {
       clearJoinConnectTimeout();
-      sendParty({ type: 'hello' });
+      sendParty({ type: 'hello', loadout: equippedSkinSnapshot() });
       connectPartyMotion();
     }
   });
@@ -2417,6 +2577,7 @@ function closePartyChannel(notify = false) {
   room.code = '';
   room.peerError = null;
   room.peerStates = { ice: 'n/a', connection: 'n/a', data: 'n/a' };
+  room.remoteLoadout = { bugSkinId: 'neon', breachSkinId: 'pulse' };
 }
 
 function resetPartyModalView() {
@@ -2477,7 +2638,7 @@ function joinRoom(code) {
   $('#joinStatus').style.color = '';
   startJoinPeer();
   room.helloTimer = setInterval(() => {
-    if (!room.connected) sendParty({ type: 'hello' });
+    if (!room.connected) sendParty({ type: 'hello', loadout: equippedSkinSnapshot() });
     else clearInterval(room.helloTimer);
   }, 400);
   room.peerRetryTimer = setInterval(connectToHostPeer, 900);
@@ -2534,6 +2695,19 @@ $('#tutorialParty').addEventListener('click', () => {
 });
 $('#tutorialHome').addEventListener('click', showMenu);
 $('#rankDetails').addEventListener('click', showRanks);
+for (const container of [$('#bugSkinOptions'), $('#breachSkinOptions')]) {
+  container.addEventListener('click', event => {
+    const button = event.target.closest('[data-skin-category][data-skin-id]');
+    if (!button || button.disabled) return;
+    if (button.dataset.skinCategory === 'bug') skinLoadout.bugSkinId = button.dataset.skinId;
+    else skinLoadout.breachSkinId = button.dataset.skinId;
+    skinLoadout = createSkinLoadout(skinLoadout, skinLoadout.hatsEarned);
+    persistSkinLoadout();
+    renderSkinLoadout();
+    if (duelParty && !room.isHost && room.connected) sendParty({ type: 'hello', loadout: equippedSkinSnapshot() });
+    toast('Loadout equipped for your next match');
+  });
+}
 rankDrawerToggle.addEventListener('click', () => setRankDrawerOpen(!rankDrawer.classList.contains('is-open')));
 $('#rankDrawerClose').addEventListener('click', () => setRankDrawerOpen(false, true));
 rankDrawerBackdrop.addEventListener('click', () => setRankDrawerOpen(false, true));

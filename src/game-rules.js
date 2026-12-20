@@ -60,6 +60,74 @@ export const DIFFICULTY_PROFILES = Object.freeze({
 
 export const ATTACKER_LANES = Object.freeze([0.14, 0.5, 0.86]);
 
+export const BUG_SKINS = Object.freeze([
+  Object.freeze({
+    id: 'neon', name: 'Default Neon', cost: 0, accent: '#00aeef',
+    palette: Object.freeze({
+      blue: Object.freeze({ outline: '#00aeef', bright: '#83f1ff', core: '#075170', trail: '#00aeef' }),
+      red: Object.freeze({ outline: '#ff2e4d', bright: '#ff95a4', core: '#8c2539', trail: '#ff2e4d' })
+    })
+  }),
+  Object.freeze({
+    id: 'matrix', name: 'Matrix Green', cost: 50, accent: '#42f58d',
+    palette: Object.freeze({
+      blue: Object.freeze({ outline: '#25d979', bright: '#b0ffc7', core: '#07582e', trail: '#28e984' }),
+      red: Object.freeze({ outline: '#42f58d', bright: '#d2ffdc', core: '#0a6337', trail: '#42f58d' })
+    })
+  }),
+  Object.freeze({
+    id: 'ghost', name: 'Ghost Silver', cost: 150, accent: '#c9d9e8',
+    palette: Object.freeze({
+      blue: Object.freeze({ outline: '#9fdcff', bright: '#f1fbff', core: '#526b7c', trail: '#8bdcff' }),
+      red: Object.freeze({ outline: '#d2dbe5', bright: '#ffffff', core: '#626d79', trail: '#cbd8e5' })
+    })
+  }),
+  Object.freeze({
+    id: 'inferno', name: 'Inferno Red', cost: 300, accent: '#ff6248',
+    palette: Object.freeze({
+      blue: Object.freeze({ outline: '#ff6248', bright: '#ffd08a', core: '#9e211c', trail: '#ff8b38' }),
+      red: Object.freeze({ outline: '#ff3d38', bright: '#ffe1a3', core: '#a51b26', trail: '#ff5b43' })
+    })
+  }),
+  Object.freeze({
+    id: 'void', name: 'Void Black-Hat', cost: 500, accent: '#c24cff',
+    palette: Object.freeze({
+      blue: Object.freeze({ outline: '#c24cff', bright: '#f3bdff', core: '#11101a', trail: '#b252ff' }),
+      red: Object.freeze({ outline: '#ff3e67', bright: '#ffb2da', core: '#100d15', trail: '#e73c83' })
+    })
+  })
+]);
+
+export const BREACH_SKINS = Object.freeze([
+  Object.freeze({ id: 'pulse', name: 'Default Pulse', cost: 0, accent: '#65e2ff', effect: 'pulse' }),
+  Object.freeze({ id: 'glitch', name: 'Glitch Shatter', cost: 100, accent: '#ff5d83', effect: 'glitch' }),
+  Object.freeze({ id: 'emp', name: 'EMP Ring', cost: 200, accent: '#78f0ff', effect: 'emp' }),
+  Object.freeze({ id: 'binary', name: 'Binary Sparks', cost: 350, accent: '#42f58d', effect: 'binary' }),
+  Object.freeze({ id: 'overdrive', name: 'Overdrive Beam', cost: 500, accent: '#c24cff', effect: 'overdrive' })
+]);
+
+export function createSkinLoadout(saved = {}, earnedHats = 0) {
+  const validIds = (skins, values) => {
+    const known = new Set(skins.map(skin => skin.id));
+    return Array.isArray(values) ? values.filter(id => known.has(id)) : [];
+  };
+  const safeEarned = value => Number.isFinite(value) && value >= 0 ? value : 0;
+  const hatsEarned = Math.max(safeEarned(earnedHats), safeEarned(saved?.hatsEarned));
+  const unlockedBugSkins = new Set(['neon', ...validIds(BUG_SKINS, saved?.unlockedBugSkins)]);
+  const unlockedBreachSkins = new Set(['pulse', ...validIds(BREACH_SKINS, saved?.unlockedBreachSkins)]);
+  for (const skin of BUG_SKINS) if (skin.cost <= hatsEarned) unlockedBugSkins.add(skin.id);
+  for (const skin of BREACH_SKINS) if (skin.cost <= hatsEarned) unlockedBreachSkins.add(skin.id);
+  const bugSkinId = unlockedBugSkins.has(saved?.bugSkinId) ? saved.bugSkinId : 'neon';
+  const breachSkinId = unlockedBreachSkins.has(saved?.breachSkinId) ? saved.breachSkinId : 'pulse';
+  return {
+    hatsEarned,
+    unlockedBugSkins: [...unlockedBugSkins],
+    unlockedBreachSkins: [...unlockedBreachSkins],
+    bugSkinId,
+    breachSkinId
+  };
+}
+
 export function mostUrgentBug(bugs) {
   return bugs.reduce((mostUrgent, bug) => {
     if (!mostUrgent || bug.y + bug.r > mostUrgent.y + mostUrgent.r) return bug;
