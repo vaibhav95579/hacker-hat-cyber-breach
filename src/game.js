@@ -57,6 +57,7 @@ const rankDrawer = $('#rankDrawer');
 const rankDrawerBackdrop = $('#rankDrawerBackdrop');
 const rankDrawerToggle = $('#rankDrawerToggle');
 const tutorialGuide = $('#tutorialGuide');
+const tutorialNext = $('#tutorialNext');
 const tutorialCompleteActions = $('#tutorialCompleteActions');
 
 const rankData = [
@@ -124,6 +125,8 @@ let tutorialStep = 0;
 let tutorialUpgradeDone = false;
 let tutorialPlayerBugId = null;
 let tutorialSafetyTimer = 0;
+let tutorialSafetyCrossed = false;
+let tutorialSafetyAlertDone = false;
 let bugs = [];
 let particles = [];
 let floaters = [];
@@ -389,6 +392,7 @@ function stopSiren() {
 }
 
 function currentSafetyDanger() {
+  if (tutorialMode && tutorialStep === 3 && tutorialSafetyAlertDone) return false;
   return isDuelMode() ? duelSafety.blue || duelSafety.red : safetyActive;
 }
 
@@ -476,6 +480,8 @@ function startGame(selectedMode, isParty = false, remoteStart = false, isTutoria
   tutorialUpgradeDone = false;
   tutorialPlayerBugId = null;
   tutorialSafetyTimer = 0;
+  tutorialSafetyCrossed = false;
+  tutorialSafetyAlertDone = false;
   duelParty = isParty;
   duelSide = duelParty && !room.isHost ? 'red' : 'blue';
   duelDuration = tutorialMode ? 0 : duelParty ? room.duelDuration : Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
@@ -545,6 +551,8 @@ function showMenu() {
   tutorialUpgradeDone = false;
   tutorialPlayerBugId = null;
   tutorialSafetyTimer = 0;
+  tutorialSafetyCrossed = false;
+  tutorialSafetyAlertDone = false;
   phase = 'menu';
   mode = 'duel';
   role = 'attacker';
@@ -593,8 +601,8 @@ function showTutorialStep() {
   const messages = {
     1: 'Tap or click the BLUE side below the dashed Mid-Line to deploy a bug toward the rival core.',
     2: 'A slow RED rival bug is advancing. Tap it to destroy it before it crosses your blue Safety Line.',
-    3: tutorialSafetyTimer > 0
-      ? 'SAFETY LINE CROSSED — the siren warns that your core is in danger. This tutorial has no instant losses.'
+    3: tutorialSafetyCrossed
+      ? `DANGER: Enemy crossed your Safety Line! The siren alerts you to defend now.${tutorialSafetyAlertDone ? ' Tap the warning bug to intercept it, or press Next when you\u2019re ready.' : ' Watch the blue line pulse while the alert sounds.'}`
       : 'Watch the red bug approach your blue Safety Line. Crossing it triggers a warning siren, not an instant loss here.',
     4: tutorialUpgradeDone
       ? 'Your bug is marching to the Rival Core. Each breach scores +1; the higher Breach Score wins the duel.'
@@ -603,6 +611,8 @@ function showTutorialStep() {
   $('#tutorialStepLabel').textContent = `STEP ${tutorialStep} / 4`;
   $('#tutorialStepTitle').textContent = titles[tutorialStep] || 'Tutorial';
   $('#tutorialStepMessage').textContent = messages[tutorialStep] || '';
+  tutorialGuide.classList.toggle('safety-alert', tutorialMode && tutorialStep === 3 && tutorialSafetyCrossed);
+  tutorialNext.classList.toggle('hidden', tutorialStep !== 3 || !tutorialSafetyAlertDone);
   tutorialGuide.classList.remove('hidden');
   renderDuelHud();
 }
@@ -611,14 +621,16 @@ function beginTutorialStep(step) {
   tutorialStep = step;
   tutorialUpgradeDone = false;
   tutorialSafetyTimer = 0;
+  tutorialSafetyCrossed = false;
+  tutorialSafetyAlertDone = false;
   if (step === 2) {
     const rivalBug = createDuelBug('red', canvasWidth * .5, canvasHeight * .14, 1, 'tutorial-intercept');
     rivalBug.baseSpeed = 34;
     rivalBug.speed = 34;
     rivalBug.vx = 0;
   } else if (step === 3) {
-    const warningBug = createDuelBug('red', canvasWidth * .5, canvasHeight * .76, 1, 'tutorial-safety-demo');
-    warningBug.baseSpeed = Math.max(70, canvasHeight * .17);
+    const warningBug = createDuelBug('red', canvasWidth * .5, canvasHeight * .54, 1, 'tutorial-safety-demo');
+    warningBug.baseSpeed = Math.max(30, canvasHeight * .095);
     warningBug.speed = warningBug.baseSpeed;
     warningBug.vx = 0;
   } else if (step === 4) {
@@ -637,11 +649,13 @@ function beginTutorialStep(step) {
     playerBug.speed = playerBug.baseSpeed;
     playerBug.vx = 0;
   }
+  updateDuelSafety();
   showTutorialStep();
   updateHud();
 }
 
 function advanceTutorial(action) {
+  if (tutorialMode && tutorialStep === 3 && (action === 'safety-next' || action === 'safety-intercept') && !tutorialSafetyAlertDone) return;
   const progress = tutorialProgress(tutorialStep, action, tutorialUpgradeDone);
   const previousStep = tutorialStep;
   tutorialStep = progress.step;
@@ -660,6 +674,7 @@ function completeTutorial() {
   phase = 'ended';
   stopSiren();
   tutorialGuide.classList.add('hidden');
+  tutorialNext.classList.add('hidden');
   duelSafety = { blue: false, red: false };
   arena.classList.remove('duel-blue-danger', 'duel-red-danger');
   $('#roundEyebrow').textContent = 'FIELD GUIDE // COMPLETE';
@@ -946,6 +961,7 @@ function damageDuelBug(bug, team, actionId = null) {
   }
   updateHud();
   if (tutorialMode && tutorialStep === 2 && bug.team === 'red' && bug.hp === 0) advanceTutorial('defend');
+  if (tutorialMode && tutorialStep === 3 && bug.id === 'tutorial-safety-demo' && bug.hp === 0) advanceTutorial('safety-intercept');
   return true;
 }
 
@@ -1175,6 +1191,7 @@ function handleArenaTap(x, y, isTouch = false) {
     } else {
       const bug = findBugAt(x, y);
       if (tutorialStep === 2 && bug?.team === 'red') damageDuelBug(bug, 'blue');
+      if (tutorialStep === 3 && tutorialSafetyAlertDone && bug?.id === 'tutorial-safety-demo') damageDuelBug(bug, 'blue');
       if (tutorialStep === 4 && bug?.team === 'blue') upgradeDuelBug(bug, 'blue');
     }
     return;
@@ -1506,11 +1523,12 @@ function updateTutorialDuel(dt) {
         bug.y = canvasHeight * .84 - bug.r - 3;
         bug.speed = 0;
       }
-    } else if (tutorialStep === 3 && bug.team === 'red' && tutorialSafetyTimer <= 0) {
+    } else if (tutorialStep === 3 && bug.team === 'red' && !tutorialSafetyCrossed) {
       bug.y += bug.speed * dt;
       if (bug.y + bug.r >= canvasHeight * .84) {
         bug.y = canvasHeight * .84 - bug.r + 2;
-        tutorialSafetyTimer = 1.45;
+        tutorialSafetyCrossed = true;
+        tutorialSafetyTimer = 2.8;
         addFloater(bug.x, bug.y, 'SAFETY LINE CROSSED', '#ff7184');
         showTutorialStep();
       }
@@ -1527,17 +1545,15 @@ function updateTutorialDuel(dt) {
     bug.x = Math.max(bug.r + 5, Math.min(canvasWidth - bug.r - 5, bug.x));
   }
 
-  let safetyCleared = false;
-  if (tutorialStep === 3 && tutorialSafetyTimer > 0) {
+  if (tutorialStep === 3 && tutorialSafetyCrossed && tutorialSafetyTimer > 0) {
     tutorialSafetyTimer = Math.max(0, tutorialSafetyTimer - dt);
     if (tutorialSafetyTimer === 0) {
-      bugs = bugs.filter(bug => bug.id !== 'tutorial-safety-demo');
-      addFloater(canvasWidth / 2, canvasHeight * .78, 'DANGER CLEARED', '#70e4b2');
-      safetyCleared = true;
+      tutorialSafetyAlertDone = true;
+      addFloater(canvasWidth / 2, canvasHeight * .78, 'SIREN ALERT COMPLETE', '#70e4b2');
+      showTutorialStep();
     }
   }
   updateDuelSafety();
-  if (safetyCleared) advanceTutorial('safety-clear');
   duelMidlineFlash = Math.max(0, duelMidlineFlash - dt);
   duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
   renderDuelHud();
@@ -1784,10 +1800,11 @@ function drawDuelArena(time) {
 
   const drawLine = (y, color, label, active, shielded = false) => {
     ctx.save();
+    const tutorialPulse = tutorialMode && tutorialStep === 3 && tutorialSafetyCrossed && color === '#00aeef';
     if (shielded) color = '#8cff67';
-    if (enableGlow) { ctx.shadowColor = color; ctx.shadowBlur = shielded ? 28 : active ? 23 : 12; }
-    ctx.globalAlpha = shielded ? .96 : active ? .95 : pulse;
-    ctx.strokeStyle = color; ctx.lineWidth = shielded ? 3.5 : active ? 3 : 2;
+    if (enableGlow) { ctx.shadowColor = color; ctx.shadowBlur = shielded ? 28 : tutorialPulse ? 27 : active ? 23 : 12; }
+    ctx.globalAlpha = shielded ? .96 : tutorialPulse ? .72 + (Math.sin(time / 130) + 1) * .14 : active ? .95 : pulse;
+    ctx.strokeStyle = color; ctx.lineWidth = shielded ? 3.5 : tutorialPulse ? 3 + (Math.sin(time / 130) + 1) * .65 : active ? 3 : 2;
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
     ctx.globalAlpha = .26; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, y + (y < mid ? 4 : -4)); ctx.lineTo(canvasWidth, y + (y < mid ? 4 : -4)); ctx.stroke();
@@ -2509,6 +2526,7 @@ $('#playInteractiveTutorial').addEventListener('click', () => {
   startTutorial();
 });
 $('#tutorialExit').addEventListener('click', showMenu);
+$('#tutorialNext').addEventListener('click', () => advanceTutorial('safety-next'));
 $('#tutorialPlayAi').addEventListener('click', () => startGame('duel'));
 $('#tutorialParty').addEventListener('click', () => {
   showMenu();

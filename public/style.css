@@ -684,14 +684,24 @@ html, body { overscroll-behavior: none; }
 .tutorial-menu-button .mode-icon { color: #8bd9f1; background: #1b303a; }
 .tutorial-menu-button:hover { border-color: #00aeef88; }
 .tutorial-guide { position: absolute; z-index: 3; top: 10px; left: 50%; width: min(590px, calc(100% - 20px)); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; transform: translateX(-50%); border: 1px solid #3c6173; border-radius: 5px; background: #101a23ed; box-shadow: 0 8px 24px #0007, 0 0 18px #00aeef18; text-align: left; pointer-events: none; }
+.tutorial-guide.safety-alert { border-color: #00aeef; animation: tutorialWarningPulse .8s ease-in-out infinite alternate; }
+.tutorial-guide-actions { display: grid; gap: 5px; pointer-events: auto; }
 .tutorial-guide-step { display: block; margin-bottom: 4px; color: #55d4fa; font: 700 8px "JetBrains Mono", monospace; letter-spacing: .12em; }
 .tutorial-guide strong { display: block; color: #e8f5fb; font: 700 11px "JetBrains Mono", monospace; }
 .tutorial-guide p { margin: 4px 0 0; color: #a4b4c1; font-size: 10px; line-height: 1.4; }
+.tutorial-guide.safety-alert p { color: #d7f6ff; }
+.tutorial-next { min-height: 31px; padding: 0 10px; border: 1px solid #00aeef99; border-radius: 3px; background: #073348; color: #a4efff; font: 700 8px "JetBrains Mono", monospace; letter-spacing: .06em; cursor: pointer; }
+.tutorial-next:hover { border-color: #55d4fa; background: #0a4058; color: #fff; }
 .tutorial-exit { min-height: 31px; padding: 0 9px; border: 1px solid #46535e; border-radius: 3px; background: #1b252e; color: #bac6d0; font: 7px "JetBrains Mono", monospace; letter-spacing: .05em; cursor: pointer; pointer-events: auto; }
 .tutorial-exit:hover { border-color: #ff2e4d99; color: #ff9aa8; }
 .tutorial-complete-actions { display: grid; gap: 8px; margin-top: 20px; }
 .tutorial-complete-actions .primary-button, .tutorial-complete-actions .secondary-button { width: 100%; }
 .interactive-tutorial-button { margin-top: 7px; }
+
+@keyframes tutorialWarningPulse {
+    from { box-shadow: 0 8px 24px #0007, 0 0 12px #00aeef30; }
+    to { box-shadow: 0 8px 24px #0007, 0 0 24px #00aeef70; }
+}
 
 @media (min-height: 561px) and (max-height: 720px) {
     .menu-content { padding-block: clamp(12px, 1.8vh, 20px); }

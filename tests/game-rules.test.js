@@ -134,7 +134,9 @@ test('tutorial progression advances only after each guided action', () => {
   assert.deepEqual(tutorialProgress(1, 'spawn'), { step: 2, upgraded: false, complete: false });
   assert.deepEqual(tutorialProgress(2, 'spawn'), { step: 2, upgraded: false, complete: false });
   assert.deepEqual(tutorialProgress(2, 'defend'), { step: 3, upgraded: false, complete: false });
-  assert.deepEqual(tutorialProgress(3, 'safety-clear'), { step: 4, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(3, 'safety-clear'), { step: 3, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(3, 'safety-next'), { step: 4, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(3, 'safety-intercept'), { step: 4, upgraded: false, complete: false });
   assert.deepEqual(tutorialProgress(4, 'upgrade'), { step: 4, upgraded: true, complete: false });
   assert.deepEqual(tutorialProgress(4, 'score', false), { step: 4, upgraded: false, complete: false });
   assert.deepEqual(tutorialProgress(4, 'score', true), { step: 4, upgraded: true, complete: true });
