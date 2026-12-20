@@ -23,7 +23,8 @@ import {
   rankChangeLabel,
   resolveDuelClock,
   safetyAlertStarted,
-  safetySirenShouldPlay
+  safetySirenShouldPlay,
+  tutorialProgress
 } from '../src/game-rules.js';
 
 test('AI tap cadence matches the selected difficulty', () => {
@@ -127,6 +128,16 @@ test('Duel Blitz spawns are restricted to each team’s own half', () => {
   assert.equal(canSpawnDuelBug('blue', 499, 1000), false);
   assert.equal(canSpawnDuelBug('red', 499, 1000), true);
   assert.equal(canSpawnDuelBug('red', 501, 1000), false);
+});
+
+test('tutorial progression advances only after each guided action', () => {
+  assert.deepEqual(tutorialProgress(1, 'spawn'), { step: 2, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(2, 'spawn'), { step: 2, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(2, 'defend'), { step: 3, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(3, 'safety-clear'), { step: 4, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(4, 'upgrade'), { step: 4, upgraded: true, complete: false });
+  assert.deepEqual(tutorialProgress(4, 'score', false), { step: 4, upgraded: false, complete: false });
+  assert.deepEqual(tutorialProgress(4, 'score', true), { step: 4, upgraded: true, complete: true });
 });
 
 test('Duel Blitz upgrades apply a small cumulative speed increase', () => {

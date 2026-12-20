@@ -44,6 +44,10 @@
             <canvas id="gameCanvas" aria-label="Cyber Breach game arena"></canvas>
             <div class="canvas-vignette"></div>
             <div class="breach-badge" id="breachBadge"><span class="alert-mark">!</span> BREACH DETECTED!</div>
+            <section class="tutorial-guide hidden" id="tutorialGuide" aria-live="polite" aria-label="Interactive tutorial">
+              <div><span class="tutorial-guide-step" id="tutorialStepLabel">STEP 1 / 4</span><strong id="tutorialStepTitle">Spawn a bug</strong><p id="tutorialStepMessage"></p></div>
+              <button class="tutorial-exit" id="tutorialExit" type="button">SKIP / EXIT</button>
+            </section>
             <section class="round-overlay hidden" id="roundOverlay" aria-live="assertive">
               <div class="round-card" id="roundCard">
                 <div class="round-eyebrow" id="roundEyebrow">INCOMING TRANSMISSION</div>
@@ -53,6 +57,11 @@
                 <div class="round-actions hidden" id="roundActions">
                   <button class="primary-button" id="retryButton" type="button">RETRY PROTOCOL <span>↻</span></button>
                   <button class="text-button" id="homeButton" type="button">RETURN TO MENU</button>
+                </div>
+                <div class="tutorial-complete-actions hidden" id="tutorialCompleteActions">
+                  <button class="primary-button" id="tutorialPlayAi" type="button">PLAY VS AI <span>→</span></button>
+                  <button class="secondary-button" id="tutorialParty" type="button">PARTY MODE <span>→</span></button>
+                  <button class="text-button" id="tutorialHome" type="button">BACK TO HOME</button>
                 </div>
               </div>
             </section>
@@ -81,6 +90,7 @@
       <div class="mode-buttons">
         <button class="mode-button duel-button" id="startDuel" type="button"><span class="mode-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M9.5 12h5M12 9.5v5"/></svg></span><span><b>PLAY VS AI</b><small>DUEL BLITZ <i>·</i> SIMULTANEOUS 1V1</small></span><span class="button-arrow">→</span></button>
         <button class="mode-button party-menu-button" id="menuPartyOpen" type="button"><span class="mode-icon">◉</span><span><b>PARTY MODE</b><small>LIVE CROSS-DEVICE 1V1</small></span><span class="button-arrow">→</span></button>
+        <button class="mode-button tutorial-menu-button" id="menuTutorial" type="button"><span class="mode-icon">◎</span><span><b>TUTORIAL</b><small>LEARN THE CORE MECHANICS</small></span><span class="button-arrow">→</span></button>
       </div>
       <div class="menu-footnote"><span>LIMITLESS BUGS</span><span>·</span><span>60 / 90 SECOND MATCH</span><span>·</span><span>NO MERCY</span></div>
     </div>
@@ -128,6 +138,7 @@
       <article><span>03</span><div><strong>Race for the lead</strong><p>Claim the shared glowing buff orb near the mid-line. Highest breach score when time runs out wins.</p></div></article>
     </div>
     <button class="primary-button full-button tutorial-confirm" data-close="tutorialDialog" type="button">GOT IT <span>→</span></button>
+    <button class="secondary-button full-button interactive-tutorial-button" id="playInteractiveTutorial" type="button">PLAY INTERACTIVE TUTORIAL <span>→</span></button>
   </dialog>
 
   <dialog class="app-dialog" id="ranksDialog" aria-labelledby="ranksTitle">

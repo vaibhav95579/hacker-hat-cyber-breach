@@ -20,7 +20,8 @@ import {
   rankChangeLabel,
   resolveDuelClock,
   safetyAlertStarted,
-  safetySirenShouldPlay
+  safetySirenShouldPlay,
+  tutorialProgress
 } from './game-rules.js';
 import {
   formatPartyConnectionDiagnostics,
@@ -55,6 +56,8 @@ const partyDialog = $('#partyDialog');
 const rankDrawer = $('#rankDrawer');
 const rankDrawerBackdrop = $('#rankDrawerBackdrop');
 const rankDrawerToggle = $('#rankDrawerToggle');
+const tutorialGuide = $('#tutorialGuide');
+const tutorialCompleteActions = $('#tutorialCompleteActions');
 
 const rankData = [
   { name: 'Green Hat', title: 'BEGINNER / NOOB', min: 0, max: 99, color: '#41e6a1', glow: '#41e6a1', danger: 'LOW', desc: 'Every legend starts somewhere. Learn the ropes and keep your system clean.' },
@@ -116,6 +119,11 @@ let duelLastAction = { blue: 0, red: 0 };
 let duelActionSequence = 0;
 let pendingDuelActions = new Map();
 let phase = 'menu';
+let tutorialMode = false;
+let tutorialStep = 0;
+let tutorialUpgradeDone = false;
+let tutorialPlayerBugId = null;
+let tutorialSafetyTimer = 0;
 let bugs = [];
 let particles = [];
 let floaters = [];
@@ -188,8 +196,8 @@ function renderDuelHud() {
   $('.blue-team small').textContent = duelSide === 'blue' ? 'PLAYER // BLUE' : 'RIVAL // BLUE';
   $('.red-team small').textContent = duelSide === 'red' ? 'PLAYER // RED' : 'RIVAL // RED';
   const timer = duel.overtime ? duel.overtimeRemaining : duel.remaining;
-  $('#duelTimer').textContent = String(Math.max(0, Math.ceil(timer))).padStart(2, '0');
-  $('#duelClockLabel').textContent = duel.overtime ? 'OVERTIME' : 'SECONDS';
+  $('#duelTimer').textContent = tutorialMode ? String(tutorialStep).padStart(2, '0') : String(Math.max(0, Math.ceil(timer))).padStart(2, '0');
+  $('#duelClockLabel').textContent = tutorialMode ? 'GUIDED' : duel.overtime ? 'OVERTIME' : 'SECONDS';
   $('.duel-clock').classList.toggle('overtime', duel.overtime);
   for (const team of ['blue', 'red']) {
     const badges = Object.entries(DUEL_BUFFS).filter(([key]) => duel.buffs[team][key] > 0);
@@ -415,7 +423,7 @@ function updateHud() {
   $('#coreStatus').classList.toggle('safe-status', !danger);
   $('#coreStatus').style.color = danger ? 'var(--red)' : '';
   $('#threatText').textContent = danger ? 'BREACH DETECTED' : phase === 'playing' ? 'ACTIVE THREAT' : 'UNDETECTED';
-  $('#arenaHint').textContent = phase !== 'playing' ? 'READY FOR DUEL BLITZ' : isDuelMode()
+  $('#arenaHint').textContent = tutorialMode ? `TUTORIAL STEP ${tutorialStep} / 4 · NO TIMER · NO LOSSES` : phase !== 'playing' ? 'READY FOR DUEL BLITZ' : isDuelMode()
     ? 'SPAWN ON YOUR HALF · TAP ENEMY BUGS · STACK YOUR OWN'
     : role === 'attacker' ? 'TAP EMPTY SPACE TO DEPLOY · TAP A BUG TO STACK' : 'TAP BUGS TO SQUASH · DEFEND THE CORE';
   gameLayout.classList.toggle('duel-active', isDuelMode());
@@ -426,11 +434,11 @@ function updateHud() {
 
 function setModeInfo() {
   if (isDuelMode()) {
-    $('#modeLabel').textContent = duelParty ? 'DUEL BLITZ // PARTY LINK' : `DUEL BLITZ // VS ${difficulty.toUpperCase()} AI`;
+    $('#modeLabel').textContent = tutorialMode ? 'DUEL BLITZ // INTERACTIVE TUTORIAL' : duelParty ? 'DUEL BLITZ // PARTY LINK' : `DUEL BLITZ // VS ${difficulty.toUpperCase()} AI`;
     $('#missionTitle').innerHTML = 'Attack and<br /><span>defend.</span>';
     $('#missionDescription').textContent = 'Spawn on your half, protect your core, and push bugs through the rival’s defenses.';
-    $('#objectiveText').textContent = 'Win on Breach Points';
-    $('#modeTip').textContent = 'Spawn behind the mid-line. Tap enemy bugs to damage them; click your bugs to stack HP and speed.';
+    $('#objectiveText').textContent = tutorialMode ? 'Learn the core mechanics' : 'Win on Breach Points';
+    $('#modeTip').textContent = tutorialMode ? 'Follow each prompt. Tutorial progress does not affect Rep, rank, or leaderboard stats.' : 'Spawn behind the mid-line. Tap enemy bugs to damage them; click your bugs to stack HP and speed.';
     return;
   }
   const partyMode = mode === 'party';
@@ -458,16 +466,21 @@ function openIntro() {
   updateHud();
 }
 
-function startGame(selectedMode, isParty = false, remoteStart = false) {
+function startGame(selectedMode, isParty = false, remoteStart = false, isTutorial = false) {
   stopSiren();
   setRankDrawerOpen(false);
   mode = 'duel';
   role = 'attacker';
+  tutorialMode = isTutorial;
+  tutorialStep = tutorialMode ? 1 : 0;
+  tutorialUpgradeDone = false;
+  tutorialPlayerBugId = null;
+  tutorialSafetyTimer = 0;
   duelParty = isParty;
   duelSide = duelParty && !room.isHost ? 'red' : 'blue';
-  duelDuration = duelParty ? room.duelDuration : Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
+  duelDuration = tutorialMode ? 0 : duelParty ? room.duelDuration : Number(document.querySelector('[data-duel-duration][aria-pressed="true"]')?.dataset.duelDuration) || 60;
   duel = createDuelState(duelDuration);
-  phase = 'intro';
+  phase = tutorialMode ? 'playing' : 'intro';
   bugs = [];
   buffOrbs = [];
   particles = [];
@@ -500,16 +513,25 @@ function startGame(selectedMode, isParty = false, remoteStart = false) {
   duelMidlineFlash = 0;
   duelBreachFlash = { team: '', life: 0 };
   duelSafety = { blue: false, red: false };
-  duelLastAction = { blue: 0, red: 0 };
+  duelLastAction = tutorialMode ? { blue: -Infinity, red: -Infinity } : { blue: 0, red: 0 };
   safetyActive = false;
   pointer.visible = false;
   pointer.vx = 0;
   pointer.vy = 0;
   arena.classList.remove('safety-active');
   $('#breachBadge').classList.remove('visible');
+  tutorialGuide.classList.add('hidden');
+  tutorialCompleteActions.classList.add('hidden');
   menuOverlay.classList.add('hidden');
   setModeInfo();
-  openIntro();
+  if (tutorialMode) {
+    roundOverlay.classList.add('hidden');
+    $('#roundActions').classList.add('hidden');
+    showTutorialStep();
+    updateHud();
+  } else {
+    openIntro();
+  }
   if (duelParty && !remoteStart && room.connected) {
     sendParty({ type: 'start', difficulty, matchMode: 'duel', duelDuration });
   }
@@ -518,6 +540,11 @@ function startGame(selectedMode, isParty = false, remoteStart = false) {
 
 function showMenu() {
   setRankDrawerOpen(false);
+  tutorialMode = false;
+  tutorialStep = 0;
+  tutorialUpgradeDone = false;
+  tutorialPlayerBugId = null;
+  tutorialSafetyTimer = 0;
   phase = 'menu';
   mode = 'duel';
   role = 'attacker';
@@ -545,6 +572,8 @@ function showMenu() {
   arena.classList.remove('safety-active');
   arena.classList.remove('duel-blue-danger', 'duel-red-danger');
   $('#breachBadge').classList.remove('visible');
+  tutorialGuide.classList.add('hidden');
+  tutorialCompleteActions.classList.add('hidden');
   $('#modeLabel').textContent = 'AWAITING DEPLOYMENT';
   $('#missionTitle').innerHTML = 'Attack and<br /><span>defend.</span>';
   $('#missionDescription').textContent = 'Spawn on your half, protect your core, and push bugs through the rival’s defenses.';
@@ -552,6 +581,102 @@ function showMenu() {
   $('#threatText').textContent = 'UNDETECTED';
   stopSiren();
   updateHud();
+}
+
+function showTutorialStep() {
+  const titles = {
+    1: 'Step 1 — Spawn / Attack',
+    2: 'Step 2 — Defend / Intercept',
+    3: 'Step 3 — Safety Line & Siren',
+    4: 'Step 4 — Upgrade / Score'
+  };
+  const messages = {
+    1: 'Tap or click the BLUE side below the dashed Mid-Line to deploy a bug toward the rival core.',
+    2: 'A slow RED rival bug is advancing. Tap it to destroy it before it crosses your blue Safety Line.',
+    3: tutorialSafetyTimer > 0
+      ? 'SAFETY LINE CROSSED — the siren warns that your core is in danger. This tutorial has no instant losses.'
+      : 'Watch the red bug approach your blue Safety Line. Crossing it triggers a warning siren, not an instant loss here.',
+    4: tutorialUpgradeDone
+      ? 'Your bug is marching to the Rival Core. Each breach scores +1; the higher Breach Score wins the duel.'
+      : 'Tap your BLUE bug to stack +1 HP and a little speed. Then watch it push through to score a Breach Point.'
+  };
+  $('#tutorialStepLabel').textContent = `STEP ${tutorialStep} / 4`;
+  $('#tutorialStepTitle').textContent = titles[tutorialStep] || 'Tutorial';
+  $('#tutorialStepMessage').textContent = messages[tutorialStep] || '';
+  tutorialGuide.classList.remove('hidden');
+  renderDuelHud();
+}
+
+function beginTutorialStep(step) {
+  tutorialStep = step;
+  tutorialUpgradeDone = false;
+  tutorialSafetyTimer = 0;
+  if (step === 2) {
+    const rivalBug = createDuelBug('red', canvasWidth * .5, canvasHeight * .14, 1, 'tutorial-intercept');
+    rivalBug.baseSpeed = 34;
+    rivalBug.speed = 34;
+    rivalBug.vx = 0;
+  } else if (step === 3) {
+    const warningBug = createDuelBug('red', canvasWidth * .5, canvasHeight * .76, 1, 'tutorial-safety-demo');
+    warningBug.baseSpeed = Math.max(70, canvasHeight * .17);
+    warningBug.speed = warningBug.baseSpeed;
+    warningBug.vx = 0;
+  } else if (step === 4) {
+    bugs = bugs.filter(bug => bug.team === 'blue' && bug.id === tutorialPlayerBugId);
+    let playerBug = bugs[0];
+    if (!playerBug) {
+      playerBug = createDuelBug('blue', canvasWidth * .5, canvasHeight * .72, 1, 'tutorial-score-bug');
+      tutorialPlayerBugId = playerBug.id;
+    }
+    playerBug.x = canvasWidth * .5;
+    playerBug.y = canvasHeight * .72;
+    playerBug.hp = 1;
+    playerBug.r = bugRadius(1);
+    playerBug.upgrades = 0;
+    playerBug.baseSpeed = 56;
+    playerBug.speed = playerBug.baseSpeed;
+    playerBug.vx = 0;
+  }
+  showTutorialStep();
+  updateHud();
+}
+
+function advanceTutorial(action) {
+  const progress = tutorialProgress(tutorialStep, action, tutorialUpgradeDone);
+  const previousStep = tutorialStep;
+  tutorialStep = progress.step;
+  tutorialUpgradeDone = progress.upgraded;
+  if (progress.complete) {
+    completeTutorial();
+  } else if (tutorialStep !== previousStep) {
+    beginTutorialStep(tutorialStep);
+  } else {
+    showTutorialStep();
+  }
+}
+
+function completeTutorial() {
+  if (!tutorialMode || phase === 'ended') return;
+  phase = 'ended';
+  stopSiren();
+  tutorialGuide.classList.add('hidden');
+  duelSafety = { blue: false, red: false };
+  arena.classList.remove('duel-blue-danger', 'duel-red-danger');
+  $('#roundEyebrow').textContent = 'FIELD GUIDE // COMPLETE';
+  $('#roundTitle').textContent = 'TUTORIAL COMPLETE!';
+  $('#roundMessage').textContent = 'You can deploy, defend, read a Safety Line warning, upgrade bugs, and score a breach. You are ready for a live duel.';
+  $('#roundResult').innerHTML = `TUTORIAL BREACH SCORE &nbsp; <b>${duel.scoreBlue} — ${duel.scoreRed}</b><br>Practice results do not affect Rep, rank, or leaderboard stats.`;
+  $('#roundResult').classList.remove('hidden');
+  $('#roundActions').classList.add('hidden');
+  tutorialCompleteActions.classList.remove('hidden');
+  roundCard.className = 'round-card won';
+  roundOverlay.classList.remove('hidden');
+  updateHud();
+}
+
+function startTutorial() {
+  if (room.code) closePartyChannel(true);
+  startGame('duel', false, false, true);
 }
 
 function addFloater(x, y, text, color = '#d9f7ff') {
@@ -789,6 +914,7 @@ function upgradeDuelBug(bug, team, actionId = null) {
   addRing({ x: bug.x, y: bug.y, radius: bug.r, life: .48, color: team === 'blue' ? '#00aeef' : '#ff2e4d' });
   burst(bug.x, bug.y, team === 'blue' ? '#00aeef' : '#ff2e4d', 8);
   sound('upgrade');
+  if (tutorialMode && tutorialStep === 4 && team === 'blue') advanceTutorial('upgrade');
   if (duelParty && room.isHost) broadcastDuelEvent({ type: 'duel-bug-update', bug: serializeDuelBug(bug), actionId });
   return true;
 }
@@ -819,6 +945,7 @@ function damageDuelBug(bug, team, actionId = null) {
     });
   }
   updateHud();
+  if (tutorialMode && tutorialStep === 2 && bug.team === 'red' && bug.hp === 0) advanceTutorial('defend');
   return true;
 }
 
@@ -926,6 +1053,10 @@ function handleDuelActionResult(message) {
 }
 
 function finishDuel(winner, reason, broadcastResult = true, finalScores = null) {
+  if (tutorialMode) {
+    completeTutorial();
+    return;
+  }
   if (phase === 'ended' || !duel) return;
   if (finalScores) {
     duel.scoreBlue = finalScores.scoreBlue;
@@ -971,6 +1102,18 @@ function finishDuel(winner, reason, broadcastResult = true, finalScores = null) 
 }
 
 function scoreDuelBreach(team, bug) {
+  if (tutorialMode) {
+    if (tutorialStep === 4 && team === 'blue') {
+      duel.scoreBlue++;
+      bugs = bugs.filter(item => item.id !== bug.id);
+      addFloater(canvasWidth / 2, 35, '+1 BREACH POINT', '#65e2ff');
+      burst(canvasWidth / 2, 35, '#00aeef', 18);
+      sound('alarm');
+      updateHud();
+      advanceTutorial('score');
+    }
+    return;
+  }
   const target = team === 'blue' ? 'red' : 'blue';
   const coreY = target === 'blue' ? canvasHeight - 18 : 18;
   if (duel.buffs[target].shield > 0) {
@@ -1022,6 +1165,20 @@ function handleArenaTap(x, y, isTouch = false) {
   if (phase !== 'playing') return;
   if (isTouch) tapRipple = { x, y, life: .32, maxLife: .32 };
   else if (role === 'attacker' || isDuelMode()) pointer = { ...pointer, x, y, visible: true, tap: .2 };
+  if (tutorialMode) {
+    if (tutorialStep === 1) {
+      const result = applyDuelAction('blue', x, y);
+      if (result.accepted && result.kind === 'spawn') {
+        tutorialPlayerBugId = result.bugId;
+        advanceTutorial('spawn');
+      }
+    } else {
+      const bug = findBugAt(x, y);
+      if (tutorialStep === 2 && bug?.team === 'red') damageDuelBug(bug, 'blue');
+      if (tutorialStep === 4 && bug?.team === 'blue') upgradeDuelBug(bug, 'blue');
+    }
+    return;
+  }
   if (isDuelMode()) {
     sendDuelAction(x, y);
     return;
@@ -1338,7 +1495,59 @@ function applyDuelEvent(message) {
   updateHud();
 }
 
+function updateTutorialDuel(dt) {
+  for (const bug of [...bugs]) {
+    bug.pulse += dt * 4;
+    bug.upgrade = Math.max(0, bug.upgrade - dt);
+    bug.hit = Math.max(0, bug.hit - dt);
+    if (tutorialStep === 2 && bug.team === 'red') {
+      bug.y += bug.speed * dt;
+      if (bug.y + bug.r >= canvasHeight * .84) {
+        bug.y = canvasHeight * .84 - bug.r - 3;
+        bug.speed = 0;
+      }
+    } else if (tutorialStep === 3 && bug.team === 'red' && tutorialSafetyTimer <= 0) {
+      bug.y += bug.speed * dt;
+      if (bug.y + bug.r >= canvasHeight * .84) {
+        bug.y = canvasHeight * .84 - bug.r + 2;
+        tutorialSafetyTimer = 1.45;
+        addFloater(bug.x, bug.y, 'SAFETY LINE CROSSED', '#ff7184');
+        showTutorialStep();
+      }
+    } else if (bug.team === 'blue' && tutorialStep < 4) {
+      bug.y = Math.max(canvasHeight * .54, bug.y - bug.speed * dt);
+    } else if (tutorialStep === 4 && bug.team === 'blue' && tutorialUpgradeDone) {
+      bug.y -= bug.speed * dt;
+      if (bug.y - bug.r <= 18) {
+        scoreDuelBreach('blue', bug);
+        if (phase !== 'playing') break;
+      }
+    }
+    bug.x += bug.vx * dt;
+    bug.x = Math.max(bug.r + 5, Math.min(canvasWidth - bug.r - 5, bug.x));
+  }
+
+  let safetyCleared = false;
+  if (tutorialStep === 3 && tutorialSafetyTimer > 0) {
+    tutorialSafetyTimer = Math.max(0, tutorialSafetyTimer - dt);
+    if (tutorialSafetyTimer === 0) {
+      bugs = bugs.filter(bug => bug.id !== 'tutorial-safety-demo');
+      addFloater(canvasWidth / 2, canvasHeight * .78, 'DANGER CLEARED', '#70e4b2');
+      safetyCleared = true;
+    }
+  }
+  updateDuelSafety();
+  if (safetyCleared) advanceTutorial('safety-clear');
+  duelMidlineFlash = Math.max(0, duelMidlineFlash - dt);
+  duelBreachFlash.life = Math.max(0, duelBreachFlash.life - dt);
+  renderDuelHud();
+}
+
 function updateDuelGame(dt) {
+  if (tutorialMode) {
+    updateTutorialDuel(dt);
+    return;
+  }
   const predictingGuest = duelParty && !room.isHost;
   if (duel.overtime) {
     duel.overtimeRemaining = Math.max(0, duel.overtimeRemaining - dt);
@@ -1555,6 +1764,10 @@ function drawDuelArena(time) {
   ctx.fillRect(0, 0, canvasWidth, mid);
   ctx.fillStyle = redOnBottom ? '#ff2e4d08' : '#00aeef08';
   ctx.fillRect(0, mid, canvasWidth, canvasHeight - mid);
+  if (tutorialMode && tutorialStep === 1) {
+    ctx.fillStyle = `rgba(0, 174, 239, ${.06 + (Math.sin(time / 180) + 1) * .035})`;
+    ctx.fillRect(0, mid + 2, canvasWidth, canvasHeight - mid - 2);
+  }
 
   ctx.setLineDash([8, 8]);
   ctx.lineWidth = 2;
@@ -2290,6 +2503,18 @@ $('#startDuel').addEventListener('click', () => {
   if (room.code) closePartyChannel(true);
   startGame('duel');
 });
+$('#menuTutorial').addEventListener('click', startTutorial);
+$('#playInteractiveTutorial').addEventListener('click', () => {
+  if (tutorialDialog.open) tutorialDialog.close();
+  startTutorial();
+});
+$('#tutorialExit').addEventListener('click', showMenu);
+$('#tutorialPlayAi').addEventListener('click', () => startGame('duel'));
+$('#tutorialParty').addEventListener('click', () => {
+  showMenu();
+  showParty();
+});
+$('#tutorialHome').addEventListener('click', showMenu);
 $('#rankDetails').addEventListener('click', showRanks);
 rankDrawerToggle.addEventListener('click', () => setRankDrawerOpen(!rankDrawer.classList.contains('is-open')));
 $('#rankDrawerClose').addEventListener('click', () => setRankDrawerOpen(false, true));

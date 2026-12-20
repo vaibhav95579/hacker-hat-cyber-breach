@@ -124,6 +124,15 @@ export function canSpawnDuelBug(team, y, height) {
   return team === 'blue' ? y > height / 2 : y < height / 2;
 }
 
+export function tutorialProgress(step, action, upgraded = false) {
+  if (step === 1 && action === 'spawn') return { step: 2, upgraded: false, complete: false };
+  if (step === 2 && action === 'defend') return { step: 3, upgraded: false, complete: false };
+  if (step === 3 && action === 'safety-clear') return { step: 4, upgraded: false, complete: false };
+  if (step === 4 && action === 'upgrade') return { step: 4, upgraded: true, complete: false };
+  if (step === 4 && action === 'score' && upgraded) return { step: 4, upgraded: true, complete: true };
+  return { step, upgraded, complete: false };
+}
+
 export function duelUpgradeSpeed(baseSpeed, upgrades) {
   return baseSpeed * (1 + Math.max(0, upgrades) * 0.045);
 }

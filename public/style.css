@@ -568,8 +568,8 @@ html, body { overscroll-behavior: none; }
 .arena-topline, .arena-footer { width: min(100%, 900px); flex: 0 0 auto; }
 .arena-frame { width: 100%; height: auto; flex: 1 1 0; min-height: 0; aspect-ratio: auto; }
 .topbar { height: var(--header-height); flex-basis: var(--header-height); }
-.menu-overlay { position: fixed; z-index: 15; inset: var(--header-height) 0 0; overflow: auto; padding: clamp(10px, 2.4vh, 24px); background: radial-gradient(ellipse at 50% 30%, #172633ed, #0b1118f5 72%); }
-.menu-content { width: min(440px, 100%); margin: 0; padding: clamp(18px, 2.5vh, 26px); border: 1px solid #2d3d4c; border-radius: 8px; background: linear-gradient(150deg, #151f29f5, #10171ff7); box-shadow: 0 24px 80px #0008, inset 0 0 35px #00aeef08; }
+.menu-overlay { position: fixed; z-index: 15; inset: var(--header-height) 0 0; overflow: hidden; padding: clamp(10px, 2.4vh, 24px); background: radial-gradient(ellipse at 50% 30%, #172633ed, #0b1118f5 72%); }
+.menu-content { width: min(440px, 100%); max-height: 100%; margin: 0; padding: clamp(18px, 2.5vh, 26px); border: 1px solid #2d3d4c; border-radius: 8px; background: linear-gradient(150deg, #151f29f5, #10171ff7); box-shadow: 0 24px 80px #0008, inset 0 0 35px #00aeef08; }
 .menu-content h1 { margin: 10px 0 7px; font-size: clamp(36px, 5vw, 52px); }
 .menu-description { margin-bottom: 12px; }
 .difficulty-picker { margin-bottom: 8px; }
@@ -678,4 +678,33 @@ html, body { overscroll-behavior: none; }
     .mode-buttons { gap: 4px; }
     .mode-button { min-height: 42px; padding-block: 5px; }
     .menu-footnote { margin-top: 4px; }
+}
+
+.tutorial-menu-button { min-height: 44px; border-color: #31404e; background: #141d26; }
+.tutorial-menu-button .mode-icon { color: #8bd9f1; background: #1b303a; }
+.tutorial-menu-button:hover { border-color: #00aeef88; }
+.tutorial-guide { position: absolute; z-index: 3; top: 10px; left: 50%; width: min(590px, calc(100% - 20px)); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 10px 12px; transform: translateX(-50%); border: 1px solid #3c6173; border-radius: 5px; background: #101a23ed; box-shadow: 0 8px 24px #0007, 0 0 18px #00aeef18; text-align: left; pointer-events: none; }
+.tutorial-guide-step { display: block; margin-bottom: 4px; color: #55d4fa; font: 700 8px "JetBrains Mono", monospace; letter-spacing: .12em; }
+.tutorial-guide strong { display: block; color: #e8f5fb; font: 700 11px "JetBrains Mono", monospace; }
+.tutorial-guide p { margin: 4px 0 0; color: #a4b4c1; font-size: 10px; line-height: 1.4; }
+.tutorial-exit { min-height: 31px; padding: 0 9px; border: 1px solid #46535e; border-radius: 3px; background: #1b252e; color: #bac6d0; font: 7px "JetBrains Mono", monospace; letter-spacing: .05em; cursor: pointer; pointer-events: auto; }
+.tutorial-exit:hover { border-color: #ff2e4d99; color: #ff9aa8; }
+.tutorial-complete-actions { display: grid; gap: 8px; margin-top: 20px; }
+.tutorial-complete-actions .primary-button, .tutorial-complete-actions .secondary-button { width: 100%; }
+.interactive-tutorial-button { margin-top: 7px; }
+
+@media (min-height: 561px) and (max-height: 720px) {
+    .menu-content { padding-block: clamp(12px, 1.8vh, 20px); }
+    .menu-content h1 { margin-block: 8px 5px; }
+    .menu-description { margin-bottom: 8px; }
+    .difficulty-picker { margin-bottom: 6px; }
+    .timer-picker { margin-bottom: 7px; }
+    .mode-button { min-height: 46px; }
+    .menu-footnote { margin-top: 6px; }
+}
+
+@media (max-width: 430px) {
+    .tutorial-guide { top: 7px; width: calc(100% - 14px); gap: 7px; padding: 8px; }
+    .tutorial-guide p { font-size: 9px; }
+    .tutorial-exit { padding-inline: 6px; font-size: 6px; }
 }
