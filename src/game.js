@@ -464,6 +464,7 @@ function openIntro() {
   $('#roundTitle').textContent = isDuelMode() ? 'DUEL BLITZ INITIALIZING' : 'WARNING: CYBER ATTACK DETECTED!';
   $('#roundMessage').textContent = isDuelMode() ? 'Both sides are live. Attack the rival core and defend your own.' : 'Bugs are entering the system. Clear all bugs to secure the core.';
   $('#roundResult').classList.add('hidden');
+  $('#roundResult').classList.remove('duel-result');
   $('#roundActions').classList.add('hidden');
   roundCard.className = 'round-card alert';
   sound('boot');
@@ -574,7 +575,7 @@ function showMenu() {
   duelSafety = { blue: false, red: false };
   partyStateTimer = 0;
   $('#retryButton').classList.remove('hidden');
-  $('#homeButton').textContent = 'RETURN TO MENU';
+  $('#homeButton').textContent = 'HOME';
   menuOverlay.classList.remove('hidden');
   roundOverlay.classList.add('hidden');
   arena.classList.remove('safety-active');
@@ -1096,21 +1097,19 @@ function finishDuel(winner, reason, broadcastResult = true, finalScores = null) 
   saveProgress();
   if (currentRank > previousRank) sound('rank');
   else if (!won && winner !== 'draw') sound('crash');
-  const scoreLine = `FINAL BREACH SCORE &nbsp; <b>${playerScore} — ${rivalScore}</b>`;
   const marginLine = winner === 'draw' ? '0 BUG MARGIN' : `${won ? '+' : '-'}${margin} BUG MARGIN`;
   const repCap = rewardDetails.cap === null ? '' : `MAX ${rewardDetails.change >= 0 ? '+' : '-'}${rewardDetails.cap}`;
   const repNote = rewardDetails.cap === null ? '' : `(${rewardDetails.capped ? 'CAPPED · ' : ''}${repCap}${reward !== calculatedReward ? ' · FLOOR 0' : ''})`;
   $('#roundEyebrow').textContent = reason === 'sudden-death' ? 'SUDDEN DEATH COMPLETE' : 'DUEL BLITZ COMPLETE';
-  $('#roundTitle').textContent = winner === 'draw' ? 'DUEL DRAW — CORES SECURED'
-    : won ? reason === 'sudden-death' ? 'DUEL VICTORY — RIVAL CORE BREACHED!' : 'DUEL VICTORY — POINTS LEAD SECURED!'
-      : reason === 'sudden-death' ? 'DUEL DEFEAT — YOUR CORE WAS BREACHED' : 'DUEL DEFEAT — POINTS LEAD LOST';
-  $('#roundMessage').textContent = winner === 'draw' ? 'No breach landed during overtime. Both cores held.' : reason === 'sudden-death' ? 'The first unshielded core breach decided the match.' : 'The match clock expired. Breach Points decide the winner.';
+  $('#roundTitle').textContent = winner === 'draw' ? 'STALEMATE' : won ? 'BREACH WON' : 'DEFEATED';
+  $('#roundMessage').textContent = winner === 'draw' ? 'Equal breach points.' : won ? 'You outscored the rival.' : 'Rival took the lead.';
   const changedRank = currentRank !== previousRank;
   const rankClass = changedRank ? ' rank-result-changed' : '';
-  $('#roundResult').innerHTML = `${scoreLine}<br>${won ? 'WIN' : winner === 'draw' ? 'MATCH' : 'LOSS'} MARGIN &nbsp; <b>${marginLine}</b><br>REP / HAT CHANGE &nbsp; <strong>${reward > 0 ? '+' : ''}${reward} REP</strong> <small>${repNote}</small><br><span class="rank-result${rankClass}">${rankChangeLabel(previousRank, currentRank)} &nbsp; <strong>${rankData[currentRank].name.toUpperCase()}</strong></span>`;
+  $('#roundResult').innerHTML = `<div class="result-score"><span>FINAL BREACH SCORE</span><strong><b>${playerScore}</b><i>—</i><b>${rivalScore}</b></strong></div><div class="result-stats"><div class="result-stat"><span>MARGIN</span><strong>${marginLine}</strong></div><div class="result-stat"><span>REP</span><strong>${reward > 0 ? '+' : ''}${reward} REP</strong><small>${repNote}</small></div><div class="result-stat rank-result${rankClass}"><span>${rankChangeLabel(previousRank, currentRank)}</span><strong>${rankData[currentRank].name.toUpperCase()}</strong></div></div>`;
+  $('#roundResult').classList.add('duel-result');
   $('#roundResult').classList.remove('hidden');
   $('#roundActions').classList.remove('hidden');
-  roundCard.className = `round-card ${won ? 'won' : 'alert'}`;
+  roundCard.className = `round-card ${won ? 'won' : winner === 'draw' ? 'draw' : 'alert'}`;
   roundOverlay.classList.remove('hidden');
   if (!won) shake = 12;
   if (broadcastResult && duelParty && room.isHost) sendParty({ type: 'duel-result', winner, reason, scoreBlue: duel.scoreBlue, scoreRed: duel.scoreRed });
@@ -1760,10 +1759,10 @@ function drawSafetyLine(time) {
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, y - 5); ctx.lineTo(canvasWidth, y - 5); ctx.stroke();
   ctx.shadowBlur = 0;
-  ctx.globalAlpha = .45;
+  ctx.globalAlpha = .95;
   ctx.fillStyle = color;
-  ctx.font = '8px "JetBrains Mono", monospace';
-  ctx.fillText('SAFETY LINE // DO NOT CROSS', 12, y - 10);
+  ctx.font = '700 9px "JetBrains Mono", monospace';
+  ctx.fillText('SAFETY LINE // DO NOT CROSS', 12, y - 11);
   ctx.fillText('DEAD END', 12, canvasHeight - 13);
   ctx.restore();
 }
@@ -1786,8 +1785,8 @@ function drawDuelArena(time) {
   }
 
   ctx.setLineDash([8, 8]);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = duelMidlineFlash > 0 ? '#ff8192' : '#c7d7e366';
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = duelMidlineFlash > 0 ? '#ff8192' : '#d8e9f099';
   if (enableGlow) {
     ctx.shadowColor = duelMidlineFlash > 0 ? '#ff2e4d' : '#00aeef';
     ctx.shadowBlur = duelMidlineFlash > 0 ? 20 : 8;
@@ -1795,8 +1794,8 @@ function drawDuelArena(time) {
   ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(canvasWidth, mid); ctx.stroke();
   ctx.setLineDash([]);
   ctx.shadowBlur = 0;
-  ctx.textAlign = 'center'; ctx.font = '8px "JetBrains Mono", monospace';
-  ctx.fillStyle = '#d5e0e888'; ctx.fillText('MID-LINE // SPAWN BEHIND YOUR SIDE', canvasWidth / 2, mid - 7);
+  ctx.textAlign = 'center'; ctx.font = '700 9px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#e0edf5dd'; ctx.fillText('MID-LINE // SPAWN BEHIND YOUR SIDE', canvasWidth / 2, mid - 8);
 
   const drawLine = (y, color, label, active, shielded = false) => {
     ctx.save();
@@ -1808,9 +1807,10 @@ function drawDuelArena(time) {
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvasWidth, y); ctx.stroke();
     ctx.globalAlpha = .26; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, y + (y < mid ? 4 : -4)); ctx.lineTo(canvasWidth, y + (y < mid ? 4 : -4)); ctx.stroke();
-    ctx.shadowBlur = 0; ctx.globalAlpha = .78; ctx.textAlign = 'left';
-    ctx.fillStyle = color; ctx.font = '8px "JetBrains Mono", monospace';
-    ctx.fillText(label, 12, y + (y < mid ? -7 : 14));
+    ctx.shadowBlur = 0; ctx.globalAlpha = .96; ctx.textAlign = 'left';
+    ctx.fillStyle = color; ctx.font = '700 9px "JetBrains Mono", monospace';
+    const labelY = y < mid ? y - 8 : y > canvasHeight * .9 ? y - 8 : y + 15;
+    ctx.fillText(label, 12, labelY);
     ctx.restore();
   };
   drawLine(redSafety, '#ff2e4d', `${redOnBottom ? 'PLAYER' : 'RIVAL'} SAFETY LINE`, duelSafety.red);
@@ -2082,7 +2082,7 @@ function showPartyDisconnected() {
   $('#roundResult').classList.add('hidden');
   $('#roundActions').classList.remove('hidden');
   $('#retryButton').classList.add('hidden');
-  $('#homeButton').textContent = 'RETURN TO MENU';
+  $('#homeButton').textContent = 'HOME';
   roundCard.className = 'round-card alert';
   roundOverlay.classList.remove('hidden');
 }
