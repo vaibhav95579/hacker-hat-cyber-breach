@@ -246,9 +246,9 @@ function updateProfile() {
   $('#hudHat').innerHTML = hatSvg(rankIndex);
   $('#hudRank').textContent = rank.name;
   $('#hudTitle').textContent = rank.title;
-  $('#repValue').innerHTML = `${rep} <small>REP</small>`;
+  $('#repValue').innerHTML = `${rep} <small>HATS</small>`;
   $('#rankProgress').style.width = `${progress}%`;
-  $('#rankProgressLabel').textContent = next ? `${rep} / ${next.min} REP` : `${rep} REP · MAX RANK`;
+  $('#rankProgressLabel').textContent = next ? `${rep} / ${next.min} HATS` : `${rep} HATS · MAX RANK`;
   $('#highScore').textContent = String(highScore).padStart(6, '0');
   renderRanks();
 }
@@ -270,8 +270,8 @@ function setRankDrawerOpen(open, restoreFocus = false) {
 
 function renderRanks() {
   const current = rankFor();
-  $('#rankList').innerHTML = rankData.map((rank, index) => `<article class="rank-item ${index === current ? 'current' : ''}"><span class="rank-icon">${hatSvg(index)}</span><div><strong>${rank.name} <small>· ${rank.min.toLocaleString()}+ REP</small></strong><small>${rank.title} · DANGER ${rank.danger}<br>${rank.desc}</small></div></article>`).join('');
-  $('#leaderboardRows').innerHTML = rivals.map((rival, index) => `<div class="leader-row"><span>${hatSvg(rankFor(rival.rep))}</span><strong>${String(index + 1).padStart(2, '0')} &nbsp;${rival.name}</strong><small>${rival.rep.toLocaleString()} REP</small></div>`).join('');
+  $('#rankList').innerHTML = rankData.map((rank, index) => `<article class="rank-item ${index === current ? 'current' : ''}"><span class="rank-icon">${hatSvg(index)}</span><div><strong>${rank.name} <small>· ${rank.min.toLocaleString()}+ HATS</small></strong><small>${rank.title} · DANGER ${rank.danger}<br>${rank.desc}</small></div></article>`).join('');
+  $('#leaderboardRows').innerHTML = rivals.map((rival, index) => `<div class="leader-row"><span>${hatSvg(rankFor(rival.rep))}</span><strong>${String(index + 1).padStart(2, '0')} &nbsp;${rival.name}</strong><small>${rival.rep.toLocaleString()} HATS</small></div>`).join('');
 }
 
 function saveProgress() {
@@ -442,7 +442,7 @@ function setModeInfo() {
     $('#missionTitle').innerHTML = 'Attack and<br /><span>defend.</span>';
     $('#missionDescription').textContent = 'Spawn on your half, protect your core, and push bugs through the rival’s defenses.';
     $('#objectiveText').textContent = tutorialMode ? 'Learn the core mechanics' : 'Win on Breach Points';
-    $('#modeTip').textContent = tutorialMode ? 'Follow each prompt. Tutorial progress does not affect Rep, rank, or leaderboard stats.' : 'Spawn behind the mid-line. Tap enemy bugs to damage them; click your bugs to stack HP and speed.';
+    $('#modeTip').textContent = tutorialMode ? 'Follow each prompt. Tutorial runs are unranked and do not affect HATS, rank, or leaderboard stats.' : 'Spawn behind the mid-line. Tap enemy bugs to damage them; click your bugs to stack HP and speed.';
     return;
   }
   const partyMode = mode === 'party';
@@ -680,8 +680,8 @@ function completeTutorial() {
   arena.classList.remove('duel-blue-danger', 'duel-red-danger');
   $('#roundEyebrow').textContent = 'FIELD GUIDE // COMPLETE';
   $('#roundTitle').textContent = 'TUTORIAL COMPLETE!';
-  $('#roundMessage').textContent = 'You can deploy, defend, read a Safety Line warning, upgrade bugs, and score a breach. You are ready for a live duel.';
-  $('#roundResult').innerHTML = `TUTORIAL BREACH SCORE &nbsp; <b>${duel.scoreBlue} — ${duel.scoreRed}</b><br>Practice results do not affect Rep, rank, or leaderboard stats.`;
+  $('#roundMessage').textContent = 'Ready for a live duel: match wins earn HATS to climb the ranks in your Dashboard. Tutorial play stays unranked.';
+  $('#roundResult').innerHTML = `TUTORIAL BREACH SCORE &nbsp; <b>${duel.scoreBlue} — ${duel.scoreRed}</b><br>Tutorial practice does not award HATS or change your rank or leaderboard stats.`;
   $('#roundResult').classList.remove('hidden');
   $('#roundActions').classList.add('hidden');
   tutorialCompleteActions.classList.remove('hidden');
@@ -1105,7 +1105,7 @@ function finishDuel(winner, reason, broadcastResult = true, finalScores = null) 
   $('#roundMessage').textContent = winner === 'draw' ? 'Equal breach points.' : won ? 'You outscored the rival.' : 'Rival took the lead.';
   const changedRank = currentRank !== previousRank;
   const rankClass = changedRank ? ' rank-result-changed' : '';
-  $('#roundResult').innerHTML = `<div class="result-score"><span>FINAL BREACH SCORE</span><strong><b>${playerScore}</b><i>—</i><b>${rivalScore}</b></strong></div><div class="result-stats"><div class="result-stat"><span>MARGIN</span><strong>${marginLine}</strong></div><div class="result-stat"><span>REP</span><strong>${reward > 0 ? '+' : ''}${reward} REP</strong><small>${repNote}</small></div><div class="result-stat rank-result${rankClass}"><span>${rankChangeLabel(previousRank, currentRank)}</span><strong>${rankData[currentRank].name.toUpperCase()}</strong></div></div>`;
+  $('#roundResult').innerHTML = `<div class="result-score"><span>FINAL BREACH SCORE</span><strong><b>${playerScore}</b><i>—</i><b>${rivalScore}</b></strong></div><div class="result-stats"><div class="result-stat"><span>MARGIN</span><strong>${marginLine}</strong></div><div class="result-stat"><span>HATS</span><strong>${reward > 0 ? '+' : ''}${reward} HATS</strong><small>${repNote}</small></div><div class="result-stat rank-result${rankClass}"><span>${rankChangeLabel(previousRank, currentRank)}</span><strong>${rankData[currentRank].name.toUpperCase()}</strong></div></div>`;
   $('#roundResult').classList.add('duel-result');
   $('#roundResult').classList.remove('hidden');
   $('#roundActions').classList.remove('hidden');
@@ -1241,7 +1241,7 @@ function finishRound(won, outcome, broadcastResult = true) {
     : won ? 'Your bugs made it through. The AI defender was overwhelmed.' : 'A bug crossed the Dead End. The attacker got through the defenses.';
   const changedRank = currentRank !== previousRank;
   const rankClass = changedRank ? ' rank-result-changed' : '';
-  $('#roundResult').innerHTML = `FINAL SCORE &nbsp; <b>${String(score).padStart(4, '0')}</b><br>REP CHANGE &nbsp; <strong>${reward > 0 ? '+' : ''}${reward} REP</strong><br><span class="rank-result${rankClass}">${rankChangeLabel(previousRank, currentRank)} &nbsp; <strong>${rankData[currentRank].name.toUpperCase()}</strong></span>`;
+  $('#roundResult').innerHTML = `FINAL SCORE &nbsp; <b>${String(score).padStart(4, '0')}</b><br>HATS CHANGE &nbsp; <strong>${reward > 0 ? '+' : ''}${reward} HATS</strong><br><span class="rank-result${rankClass}">${rankChangeLabel(previousRank, currentRank)} &nbsp; <strong>${rankData[currentRank].name.toUpperCase()}</strong></span>`;
   $('#roundResult').classList.remove('hidden');
   $('#roundActions').classList.remove('hidden');
   roundCard.className = `round-card ${won ? 'won' : 'alert'}`;
